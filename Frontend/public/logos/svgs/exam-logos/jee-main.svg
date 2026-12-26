@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="JEE Main">
+<title>JEE Main — NTA emblem</title><defs><clipPath id="round"><circle cx="256" cy="256" r="250"/></clipPath></defs>
+<g clip-path="url(#round)"><circle cx="256" cy="256" r="250" fill="#00943d"/>
+<path fill="#f39229" d="M0 0H512V116C374 196 250 292 163 378 116 325 53 266 0 242Z"/>
+<path fill="#fff" d="M0 233C69 266 127 313 163 359C256 252 394 154 463 112L480 132C362 221 256 318 163 422C113 364 50 295 0 256Z"/></g></svg>

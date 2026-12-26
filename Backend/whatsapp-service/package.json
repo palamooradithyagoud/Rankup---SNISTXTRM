@@ -1,0 +1,15 @@
+{
+  "name": "rankup-whatsapp-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp Web JS OTP sender service for Rank Up FastAPI backend",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.34.2"
+  }
+}

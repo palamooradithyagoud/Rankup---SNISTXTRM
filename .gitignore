@@ -1,0 +1,47 @@
+# Environment files (never commit real keys or credentials)
+.env
+.env.*
+!.env.example
+
+# Dependencies & package artifacts
+node_modules/
+**/node_modules/
+.pnp
+.pnp.*
+
+# Next.js / Frontend build & cache
+Frontend/.next/
+Frontend/out/
+Frontend/build/
+Frontend/.vercel
+Frontend/coverage/
+Frontend/playwright-report/
+Frontend/test-results/
+*.tsbuildinfo
+**/next-env.d.ts
+
+# Python / FastAPI cache & local DB
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.venv/
+venv/
+*.db
+*.sqlite
+*.sqlite3
+
+# WhatsApp Web session auth & cache
+.wwebjs_auth/
+.wwebjs_cache/
+**/.wwebjs_auth/
+**/.wwebjs_cache/
+
+# Logs & OS clutter
+*.log
+debug.log
+**/debug.log
+.DS_Store
+Thumbs.db
+*.pem
