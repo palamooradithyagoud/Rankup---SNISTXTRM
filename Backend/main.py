@@ -205,6 +205,63 @@ class UpdateDoubtRequest(BaseModel):
     today_key: str | None = Field(default=None, max_length=16)
 
 
+class MockTestConfigPayload(BaseModel):
+    exam: str = Field(default="jee-main", max_length=64)
+    subjects: list[str] = Field(default_factory=list)
+    chapters: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+    years: list[int] = Field(default_factory=list)
+    question_types: list[str] = Field(default_factory=list)
+    attempt_filter: str = Field(
+        default="all", pattern="^(all|unattempted|attempted|mistakes|doubt_queue)$"
+    )
+    question_count: int = Field(default=0, ge=0, le=100)
+    auto_count: bool = True
+    pace: str = Field(default="standard", pattern="^(standard|speed)$")
+    duration_seconds: int | None = Field(default=None, ge=60, le=18000)
+    positive_marks: int = Field(default=4, ge=1, le=10)
+    negative_marks: int = Field(default=1, ge=0, le=5)
+    balanced_split: bool = True
+
+
+class CreateMockTestRequest(BaseModel):
+    title: str = Field(default="Custom Mock Test", max_length=160)
+    config: MockTestConfigPayload
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class SubmitMockTestRequest(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict)
+    time_taken_seconds: int = Field(default=0, ge=0, le=36000)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class CreateMockRoomRequest(BaseModel):
+    title: str = Field(default="Friend Mock Room", max_length=160)
+    host_name: str = Field(default="Host", max_length=120)
+    host_email: str = Field(default="", max_length=255)
+    config: MockTestConfigPayload
+    invite_emails: list[str] = Field(default_factory=list)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class JoinMockRoomRequest(BaseModel):
+    display_name: str = Field(default="Friend", max_length=120)
+    email: str = Field(default="", max_length=255)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class InviteMockRoomRequest(BaseModel):
+    emails: list[str] = Field(default_factory=list)
+    host_name: str = Field(default="Host", max_length=120)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class ProgressMockRoomRequest(BaseModel):
+    answered_count: int = Field(default=0, ge=0, le=200)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
 def _resolve_progress_user_id(
     request: Request,
     authorization: str | None,
@@ -865,6 +922,271 @@ async def delete_doubt_item(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+async def _dispatch_room_invites(
+    *,
+    emails: list[str],
+    host_name: str,
+    room: dict[str, Any],
+) -> list[dict[str, Any]]:
+    app_url = os.getenv("APP_PUBLIC_URL", "http://localhost:3000").rstrip("/")
+    room_code = str(room["room_code"])
+    join_url = f"{app_url}/practice/mock-tests?room={room_code}"
+    cfg = room.get("config") or {}
+    subjects = cfg.get("subjects") or []
+    subjects_label = ", ".join(subjects) if subjects else "Physics, Chemistry, Mathematics"
+    q_count = len(room.get("question_ids") or [])
+    dur_mins = max(1, round(int(room.get("duration_seconds") or 3600) / 60))
+
+    results: list[dict[str, Any]] = []
+    for raw_email in emails:
+        clean_em = raw_email.strip().lower()
+        if not clean_em or "@" not in clean_em:
+            continue
+        res = await email_service.send_mock_room_invite_email(
+            to_email=clean_em,
+            host_name=host_name,
+            room_code=room_code,
+            title=str(room.get("title") or "Friend Mock Room"),
+            subjects_label=subjects_label,
+            question_count=q_count,
+            duration_minutes=dur_mins,
+            join_url=join_url,
+        )
+        results.append({"email": clean_em, **res})
+    return results
+
+
+@app.post("/api/mock-tests")
+async def post_create_mock_test(
+    payload: CreateMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(
+            db.create_mock_test,
+            user_id,
+            payload.config.model_dump(),
+            payload.title,
+            payload.today_key,
+        )
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/mock-tests")
+async def get_mock_tests_history(
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    items = await asyncio.to_thread(db.list_mock_history, user_id, today_key)
+    return {"items": items}
+
+
+@app.get("/api/mock-tests/{test_id}")
+async def get_single_mock_test(
+    test_id: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(db.get_mock_test, user_id, test_id, today_key)
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-tests/{test_id}/submit")
+async def post_submit_mock_test(
+    test_id: str,
+    payload: SubmitMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(
+            db.submit_mock_test,
+            user_id,
+            test_id,
+            payload.answers,
+            payload.time_taken_seconds,
+            payload.today_key,
+        )
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms")
+async def post_create_mock_room(
+    payload: CreateMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.create_mock_room,
+            user_id,
+            payload.host_name,
+            payload.host_email,
+            payload.title,
+            payload.config.model_dump(),
+            payload.invite_emails,
+            payload.today_key,
+        )
+        invite_results = await _dispatch_room_invites(
+            emails=payload.invite_emails,
+            host_name=payload.host_name,
+            room=room,
+        )
+        return {"room": room, "invites": invite_results}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/mock-rooms/{room_code}")
+async def get_mock_room_state(
+    room_code: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(db.get_mock_room, room_code, user_id, today_key)
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/join")
+async def post_join_mock_room(
+    room_code: str,
+    payload: JoinMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.join_mock_room,
+            room_code,
+            user_id,
+            payload.display_name,
+            payload.email,
+            payload.today_key,
+        )
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/invite")
+async def post_invite_mock_room(
+    room_code: str,
+    payload: InviteMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.invite_to_mock_room, room_code, user_id, payload.emails, payload.today_key
+        )
+        invite_results = await _dispatch_room_invites(
+            emails=payload.emails,
+            host_name=payload.host_name,
+            room=room,
+        )
+        return {"room": room, "invites": invite_results}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/start")
+async def post_start_mock_room(
+    room_code: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(db.start_mock_room, room_code, user_id, today_key)
+        return {"room": room, "viewer_user_id": user_id}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/progress")
+async def post_progress_mock_room(
+    room_code: str,
+    payload: ProgressMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(
+            db.update_mock_room_progress,
+            room_code,
+            user_id,
+            payload.answered_count,
+            payload.today_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/submit")
+async def post_submit_mock_room(
+    room_code: str,
+    payload: SubmitMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.submit_mock_room,
+            room_code,
+            user_id,
+            payload.answers,
+            payload.time_taken_seconds,
+            payload.today_key,
+        )
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/videos/track")
 async def post_track_study_video(
     payload: TrackVideoRequest,
@@ -998,3 +1320,268 @@ async def delete_doubt_item(
         return await asyncio.to_thread(db.delete_doubt_item, user_id, question_id, today_key)
     except ProgressSchemaNotReadyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def _dispatch_room_invites(
+    *,
+    emails: list[str],
+    host_name: str,
+    room: dict[str, Any],
+) -> list[dict[str, Any]]:
+    app_url = os.getenv("APP_PUBLIC_URL", "http://localhost:3000").rstrip("/")
+    room_code = str(room["room_code"])
+    join_url = f"{app_url}/practice/mock-tests?room={room_code}"
+    cfg = room.get("config") or {}
+    subjects = cfg.get("subjects") or []
+    subjects_label = ", ".join(subjects) if subjects else "Physics, Chemistry, Mathematics"
+    q_count = len(room.get("question_ids") or [])
+    dur_mins = max(1, round(int(room.get("duration_seconds") or 3600) / 60))
+
+    results: list[dict[str, Any]] = []
+    for raw_email in emails:
+        clean_em = raw_email.strip().lower()
+        if not clean_em or "@" not in clean_em:
+            continue
+        res = await email_service.send_mock_room_invite_email(
+            to_email=clean_em,
+            host_name=host_name,
+            room_code=room_code,
+            title=str(room.get("title") or "Friend Mock Room"),
+            subjects_label=subjects_label,
+            question_count=q_count,
+            duration_minutes=dur_mins,
+            join_url=join_url,
+        )
+        results.append({"email": clean_em, **res})
+    return results
+
+
+@app.post("/api/mock-tests")
+async def post_create_mock_test(
+    payload: CreateMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(
+            db.create_mock_test,
+            user_id,
+            payload.config.model_dump(),
+            payload.title,
+            payload.today_key,
+        )
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/mock-tests")
+async def get_mock_tests_history(
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    items = await asyncio.to_thread(db.list_mock_history, user_id, today_key)
+    return {"items": items}
+
+
+@app.get("/api/mock-tests/{test_id}")
+async def get_single_mock_test(
+    test_id: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(db.get_mock_test, user_id, test_id, today_key)
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-tests/{test_id}/submit")
+async def post_submit_mock_test(
+    test_id: str,
+    payload: SubmitMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        test = await asyncio.to_thread(
+            db.submit_mock_test,
+            user_id,
+            test_id,
+            payload.answers,
+            payload.time_taken_seconds,
+            payload.today_key,
+        )
+        return {"test": test}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms")
+async def post_create_mock_room(
+    payload: CreateMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.create_mock_room,
+            user_id,
+            payload.host_name,
+            payload.host_email,
+            payload.title,
+            payload.config.model_dump(),
+            payload.invite_emails,
+            payload.today_key,
+        )
+        invite_results = await _dispatch_room_invites(
+            emails=payload.invite_emails,
+            host_name=payload.host_name,
+            room=room,
+        )
+        return {"room": room, "invites": invite_results}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/mock-rooms/{room_code}")
+async def get_mock_room_state(
+    room_code: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(db.get_mock_room, room_code, user_id, today_key)
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/join")
+async def post_join_mock_room(
+    room_code: str,
+    payload: JoinMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.join_mock_room,
+            room_code,
+            user_id,
+            payload.display_name,
+            payload.email,
+            payload.today_key,
+        )
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/invite")
+async def post_invite_mock_room(
+    room_code: str,
+    payload: InviteMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.invite_to_mock_room, room_code, user_id, payload.emails, payload.today_key
+        )
+        invite_results = await _dispatch_room_invites(
+            emails=payload.emails,
+            host_name=payload.host_name,
+            room=room,
+        )
+        return {"room": room, "invites": invite_results}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/start")
+async def post_start_mock_room(
+    room_code: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(db.start_mock_room, room_code, user_id, today_key)
+        return {"room": room, "viewer_user_id": user_id}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/progress")
+async def post_progress_mock_room(
+    room_code: str,
+    payload: ProgressMockRoomRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(
+            db.update_mock_room_progress,
+            room_code,
+            user_id,
+            payload.answered_count,
+            payload.today_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/mock-rooms/{room_code}/submit")
+async def post_submit_mock_room(
+    room_code: str,
+    payload: SubmitMockTestRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        room = await asyncio.to_thread(
+            db.submit_mock_room,
+            room_code,
+            user_id,
+            payload.answers,
+            payload.time_taken_seconds,
+            payload.today_key,
+        )
+        return {"room": room, "viewer_user_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

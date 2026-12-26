@@ -780,13 +780,12 @@ export function PracticeHome() {
                 <p className="mt-1.5 text-[12.5px] leading-snug font-medium text-zinc-200/90">
                   Real exam pattern tests &amp; instant score analysis.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("tests")}
+                <Link
+                  href="/practice/mock-tests"
                   className="mt-4 inline-flex items-center rounded-2xl bg-white px-5 py-2.5 text-[13px] font-bold text-zinc-950 transition-transform hover:scale-[1.02] active:scale-[0.98]"
                 >
                   View Mock Tests
-                </button>
+                </Link>
               </div>
 
               <div
@@ -862,6 +861,19 @@ export function PracticeHome() {
                     <Link
                       key={id}
                       href="/practice/notebooks"
+                      onClick={(e) => e.stopPropagation()}
+                      className={tabClass}
+                    >
+                      {inner}
+                    </Link>
+                  );
+                }
+
+                if (id === "tests") {
+                  return (
+                    <Link
+                      key={id}
+                      href="/practice/mock-tests"
                       onClick={(e) => e.stopPropagation()}
                       className={tabClass}
                     >

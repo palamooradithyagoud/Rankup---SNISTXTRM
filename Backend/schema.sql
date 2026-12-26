@@ -143,6 +143,66 @@ ALTER TABLE rankup_doubt_queue ADD COLUMN IF NOT EXISTS submissions_json JSONB N
 CREATE INDEX IF NOT EXISTS ix_rankup_doubt_queue_user_created
   ON rankup_doubt_queue (user_id, created_at ASC);
 
+CREATE TABLE IF NOT EXISTS rankup_mock_tests (
+  id VARCHAR(36) PRIMARY KEY,
+  user_id VARCHAR(36) NOT NULL REFERENCES rankup_users(id) ON DELETE CASCADE,
+  title VARCHAR(160) NOT NULL DEFAULT 'Custom Mock Test',
+  mode VARCHAR(24) NOT NULL DEFAULT 'solo',
+  room_id VARCHAR(36),
+  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  question_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  answers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  duration_seconds INTEGER NOT NULL,
+  time_taken_seconds INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  max_score INTEGER NOT NULL DEFAULT 0,
+  correct_count INTEGER NOT NULL DEFAULT 0,
+  wrong_count INTEGER NOT NULL DEFAULT 0,
+  unattempted_count INTEGER NOT NULL DEFAULT 0,
+  status VARCHAR(24) NOT NULL DEFAULT 'in_progress',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  submitted_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS ix_rankup_mock_tests_user_started
+  ON rankup_mock_tests (user_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS rankup_mock_rooms (
+  id VARCHAR(36) PRIMARY KEY,
+  room_code VARCHAR(16) NOT NULL UNIQUE,
+  host_user_id VARCHAR(36) NOT NULL REFERENCES rankup_users(id) ON DELETE CASCADE,
+  host_name VARCHAR(120) NOT NULL DEFAULT 'Host',
+  title VARCHAR(160) NOT NULL DEFAULT 'Friend Mock Room',
+  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  question_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  duration_seconds INTEGER NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'waiting',
+  started_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_rankup_mock_rooms_code
+  ON rankup_mock_rooms (room_code);
+
+CREATE TABLE IF NOT EXISTS rankup_mock_room_participants (
+  room_id VARCHAR(36) NOT NULL REFERENCES rankup_mock_rooms(id) ON DELETE CASCADE,
+  participant_key VARCHAR(128) NOT NULL,
+  user_id VARCHAR(36),
+  email VARCHAR(255) NOT NULL DEFAULT '',
+  display_name VARCHAR(120) NOT NULL DEFAULT 'Student',
+  is_host BOOLEAN NOT NULL DEFAULT FALSE,
+  invite_status VARCHAR(24) NOT NULL DEFAULT 'joined',
+  answered_count INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  correct_count INTEGER NOT NULL DEFAULT 0,
+  wrong_count INTEGER NOT NULL DEFAULT 0,
+  time_taken_seconds INTEGER NOT NULL DEFAULT 0,
+  answers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  submitted_at TIMESTAMPTZ,
+  PRIMARY KEY (room_id, participant_key)
+);
+
 ALTER TABLE rankup_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_otp_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_questions ENABLE ROW LEVEL SECURITY;
@@ -150,3 +210,6 @@ ALTER TABLE rankup_user_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_test_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_saved_videos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_doubt_queue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rankup_mock_tests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rankup_mock_rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rankup_mock_room_participants ENABLE ROW LEVEL SECURITY;

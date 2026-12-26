@@ -424,3 +424,125 @@ async def send_welcome_email(to_email: str, name: str) -> dict[str, Any]:
         return smtp_result
 
     return resend_result
+
+
+def build_mock_room_invite_email(
+    *,
+    host_name: str,
+    room_code: str,
+    title: str,
+    subjects_label: str,
+    question_count: int,
+    duration_minutes: int,
+    join_url: str,
+) -> tuple[str, str, str]:
+    safe_host = html.escape(host_name.strip() or "Your friend")
+    safe_title = html.escape(title.strip() or "Friend Mock Test")
+    safe_code = html.escape(room_code.strip().upper())
+    safe_subjects = html.escape(subjects_label.strip() or "PCM")
+    safe_url = html.escape(join_url, quote=True)
+
+    subject = f"{host_name.strip() or 'A friend'} invited you to a Rank Up Mock Test ({safe_code})"
+    html_body = f"""\
+<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#0b0c10;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f4f4f5;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="560" cellspacing="0" cellpadding="0" style="max-width:560px;width:100%;background:#13151c;border:1px solid #272a36;border-radius:16px;padding:28px;">
+            <tr>
+              <td>
+                <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#a855f7;">
+                  Rank Up &bull; Friend Mock Invitation
+                </p>
+                <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#ffffff;">
+                  {safe_host} invited you to collaborate on a Mock Test
+                </h1>
+                <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#a1a1aa;">
+                  Accept the invitation below to join the live room lobby. The host will start the test for everyone at the same time.
+                </p>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b0c10;border:1px solid #272a36;border-radius:12px;padding:16px;margin-bottom:22px;">
+                  <tr>
+                    <td style="font-size:13px;color:#d4d4d8;padding:4px 0;"><strong>Test:</strong> {safe_title}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-size:13px;color:#d4d4d8;padding:4px 0;"><strong>Room Code:</strong> <span style="color:#c084fc;font-weight:700;">{safe_code}</span></td>
+                  </tr>
+                  <tr>
+                    <td style="font-size:13px;color:#d4d4d8;padding:4px 0;"><strong>Subjects:</strong> {safe_subjects}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-size:13px;color:#d4d4d8;padding:4px 0;"><strong>Format:</strong> {question_count} Questions &bull; {duration_minutes} Minutes</td>
+                  </tr>
+                </table>
+                <a href="{safe_url}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:12px 24px;border-radius:10px;">
+                  Accept &amp; Join Mock Room
+                </a>
+                <p style="margin:18px 0 0;font-size:12px;color:#71717a;">
+                  Or open <a href="{safe_url}" style="color:#a78bfa;">{safe_url}</a> and enter code <strong>{safe_code}</strong>.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>"""
+
+    text_body = (
+        f"{host_name} invited you to a Rank Up Friend Mock Test!\n\n"
+        f"Test: {title}\n"
+        f"Room Code: {room_code}\n"
+        f"Subjects: {subjects_label}\n"
+        f"Format: {question_count} Questions | {duration_minutes} Minutes\n\n"
+        f"Join here: {join_url}\n"
+    )
+    return subject, html_body, text_body
+
+
+async def send_mock_room_invite_email(
+    *,
+    to_email: str,
+    host_name: str,
+    room_code: str,
+    title: str,
+    subjects_label: str,
+    question_count: int,
+    duration_minutes: int,
+    join_url: str,
+) -> dict[str, Any]:
+    reply_to = os.getenv("RESEND_REPLY_TO", "").strip()
+    subject, html_body, text_body = build_mock_room_invite_email(
+        host_name=host_name,
+        room_code=room_code,
+        title=title,
+        subjects_label=subjects_label,
+        question_count=question_count,
+        duration_minutes=duration_minutes,
+        join_url=join_url,
+    )
+
+    if is_smtp_configured():
+        smtp_result = await asyncio.to_thread(
+            _send_via_gmail_smtp,
+            to_email,
+            subject,
+            html_body,
+            text_body,
+            reply_to,
+        )
+        if smtp_result.get("sent"):
+            return smtp_result
+
+    if is_configured():
+        return await _send_via_resend(
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            reply_to=reply_to,
+        )
+
+    return {"sent": False, "skipped": True, "reason": "No email provider configured"}

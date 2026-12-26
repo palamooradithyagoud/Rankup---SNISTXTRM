@@ -268,6 +268,7 @@ class UserAttempt(Base):
     question: Mapped[Question] = relationship("Question", lazy="noload")
 
 
+
 class ChapterTestHistory(Base):
     __tablename__ = "rankup_test_history"
     __table_args__ = (Index("ix_rankup_test_history_user_time", "user_id", "completed_at"),)
@@ -346,6 +347,367 @@ class DoubtQueueItem(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     question: Mapped[Question] = relationship("Question", lazy="noload")
+
+
+class MockTestSession(Base):
+    __tablename__ = "rankup_mock_tests"
+    __table_args__ = (
+        Index("ix_rankup_mock_tests_user_started", "user_id", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rankup_users.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(160), default="Custom Mock Test", nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), default="solo", nullable=False)
+    room_id: Mapped[str | None] = mapped_column(String(36))
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    question_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    answers_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    time_taken_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    correct_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wrong_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    unattempted_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="in_progress", nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MockRoom(Base):
+    __tablename__ = "rankup_mock_rooms"
+    __table_args__ = (Index("ix_rankup_mock_rooms_code", "room_code"),)
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    room_code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
+    host_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rankup_users.id", ondelete="CASCADE"), nullable=False
+    )
+    host_name: Mapped[str] = mapped_column(String(120), default="Host", nullable=False)
+    title: Mapped[str] = mapped_column(String(160), default="Friend Mock Room", nullable=False)
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    question_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="waiting", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class MockRoomParticipant(Base):
+    __tablename__ = "rankup_mock_room_participants"
+
+    room_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rankup_mock_rooms.id", ondelete="CASCADE"), primary_key=True
+    )
+    participant_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(36))
+    email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), default="Student", nullable=False)
+    is_host: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    invite_status: Mapped[str] = mapped_column(String(24), default="joined", nullable=False)
+    answered_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    correct_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wrong_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_taken_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    answers_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+def _generate_room_code() -> str:
+    raw = uuid.uuid4().hex[:6].upper()
+    return f"RNK-{raw}"
+
+
+def _compute_mock_duration_seconds(
+    question_count: int,
+    subjects: list[str] | None = None,
+    pace: str = "standard",
+) -> int:
+    safe_count = max(1, int(question_count))
+    if (pace or "standard").lower() == "speed":
+        return max(60, round(safe_count * 90))
+    subj_count = len(subjects or [])
+    if safe_count == 75 and (subj_count == 3 or subj_count == 0):
+        return 180 * 60
+    if safe_count == 50 and subj_count == 2:
+        return 120 * 60
+    if safe_count == 25 and subj_count == 1:
+        return 60 * 60
+    return max(60, round(safe_count * 144))
+
+
+_JEE_MAX_MCQ_PER_SUBJECT = 20
+_JEE_MAX_NUMERICAL_PER_SUBJECT = 5
+
+
+def _select_mock_questions_from_pool(
+    pool: list[dict[str, Any]],
+    *,
+    config: dict[str, Any],
+    attempted_ids: set[str],
+    wrong_ids: set[str],
+    doubt_ids: set[str],
+) -> list[dict[str, Any]]:
+    import random
+
+    exam = (config.get("exam") or "jee-main").strip().lower()
+    subjects = [str(s).strip() for s in (config.get("subjects") or []) if str(s).strip()]
+    chapters = {str(c).strip().lower() for c in (config.get("chapters") or []) if str(c).strip()}
+    topics = {str(t).strip().lower() for t in (config.get("topics") or []) if str(t).strip()}
+    years = {int(y) for y in (config.get("years") or []) if str(y).isdigit()}
+    q_types = {str(qt).strip().upper() for qt in (config.get("question_types") or []) if str(qt).strip()}
+    attempt_filter = (config.get("attempt_filter") or "all").strip().lower()
+
+    subj_lower = {s.lower() for s in subjects}
+    candidates: list[dict[str, Any]] = []
+
+    for q in pool:
+        if exam and str(q.get("exam") or "jee-main").lower() != exam:
+            continue
+        if subj_lower and str(q.get("subject") or "").lower() not in subj_lower:
+            continue
+        if chapters and str(q.get("chapter") or "").lower() not in chapters:
+            continue
+        if topics and str(q.get("topic") or "").lower() not in topics:
+            continue
+        if years and int(q.get("year") or 0) not in years:
+            continue
+        if q_types and str(q.get("question_type") or "").upper() not in q_types:
+            continue
+
+        qid = str(q["id"])
+        if attempt_filter == "unattempted" and qid in attempted_ids:
+            continue
+        if attempt_filter == "attempted" and qid not in attempted_ids:
+            continue
+        if attempt_filter == "mistakes" and qid not in wrong_ids:
+            continue
+        if attempt_filter == "doubt_queue" and qid not in doubt_ids:
+            continue
+        candidates.append(q)
+
+    if not candidates:
+        return []
+
+    rng = random.Random()
+    rng.shuffle(candidates)
+
+    canonical_order = ["Physics", "Chemistry", "Mathematics"]
+    ordered_subjects = subjects if subjects else canonical_order
+    by_subject: dict[str, list[dict[str, Any]]] = {}
+    for q in candidates:
+        subj = str(q.get("subject") or "General")
+        by_subject.setdefault(subj, []).append(q)
+
+    selected: list[dict[str, Any]] = []
+    # Enforce independent per-subject section caps: max 25 MCQs + max 5 Numericals.
+    # If a subject has fewer than 25 MCQs, never pad with extra Numericals.
+    mcq_only = q_types == {"MCQ"}
+    numerical_only = q_types == {"NUMERICAL"}
+
+    subject_keys = [s for s in ordered_subjects if s in by_subject] + [
+        s for s in by_subject if s not in ordered_subjects
+    ]
+    for subj in subject_keys:
+        subj_pool = by_subject[subj]
+        mcqs = [q for q in subj_pool if str(q.get("question_type") or "").upper() == "MCQ"]
+        numericals = [
+            q for q in subj_pool if str(q.get("question_type") or "").upper() != "MCQ"
+        ]
+        if mcq_only:
+            selected.extend(mcqs[:_JEE_MAX_MCQ_PER_SUBJECT])
+        elif numerical_only:
+            selected.extend(numericals[:_JEE_MAX_MCQ_PER_SUBJECT])
+        else:
+            selected.extend(mcqs[:_JEE_MAX_MCQ_PER_SUBJECT])
+            selected.extend(numericals[:_JEE_MAX_NUMERICAL_PER_SUBJECT])
+
+    return selected
+
+
+def _grade_mock_answers(
+    questions: list[dict[str, Any]],
+    answers_map: dict[str, str],
+    positive_marks: int = 4,
+    negative_marks: int = 1,
+) -> dict[str, Any]:
+    correct_count = 0
+    wrong_count = 0
+    unattempted_count = 0
+    by_subject: dict[str, dict[str, int]] = {}
+
+    for q in questions:
+        qid = str(q["id"])
+        subj = str(q.get("subject") or "General")
+        bucket = by_subject.setdefault(
+            subj, {"total": 0, "correct": 0, "wrong": 0, "unattempted": 0, "score": 0}
+        )
+        bucket["total"] += 1
+
+        raw_ans = str(answers_map.get(qid) or "").strip()
+        if not raw_ans:
+            unattempted_count += 1
+            bucket["unattempted"] += 1
+            continue
+
+        expected = str(q.get("correct_option") or "").strip()
+        if raw_ans.lower() == expected.lower():
+            correct_count += 1
+            bucket["correct"] += 1
+            bucket["score"] += positive_marks
+        else:
+            wrong_count += 1
+            bucket["wrong"] += 1
+            bucket["score"] -= negative_marks
+
+    score = correct_count * positive_marks - wrong_count * negative_marks
+    max_score = len(questions) * positive_marks
+    return {
+        "score": score,
+        "max_score": max_score,
+        "correct_count": correct_count,
+        "wrong_count": wrong_count,
+        "unattempted_count": unattempted_count,
+        "by_subject": by_subject,
+    }
+
+
+def serialize_mock_test(
+    row: MockTestSession | dict[str, Any],
+    questions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return {
+            "id": str(row["id"]),
+            "user_id": str(row["user_id"]),
+            "title": str(row.get("title") or "Custom Mock Test"),
+            "mode": str(row.get("mode") or "solo"),
+            "room_id": row.get("room_id"),
+            "config": row.get("config_json") or {},
+            "question_ids": row.get("question_ids_json") or [],
+            "answers": row.get("answers_json") or {},
+            "duration_seconds": int(row.get("duration_seconds") or 0),
+            "time_taken_seconds": int(row.get("time_taken_seconds") or 0),
+            "score": int(row.get("score") or 0),
+            "max_score": int(row.get("max_score") or 0),
+            "correct_count": int(row.get("correct_count") or 0),
+            "wrong_count": int(row.get("wrong_count") or 0),
+            "unattempted_count": int(row.get("unattempted_count") or 0),
+            "status": str(row.get("status") or "in_progress"),
+            "started_at": str(row.get("started_at") or _utcnow_iso()),
+            "submitted_at": str(row["submitted_at"]) if row.get("submitted_at") else None,
+            **({"questions": questions} if questions is not None else {}),
+        }
+    return {
+        "id": row.id,
+        "user_id": row.user_id,
+        "title": row.title,
+        "mode": row.mode,
+        "room_id": row.room_id,
+        "config": row.config_json or {},
+        "question_ids": row.question_ids_json or [],
+        "answers": row.answers_json or {},
+        "duration_seconds": int(row.duration_seconds),
+        "time_taken_seconds": int(row.time_taken_seconds),
+        "score": int(row.score),
+        "max_score": int(row.max_score),
+        "correct_count": int(row.correct_count),
+        "wrong_count": int(row.wrong_count),
+        "unattempted_count": int(row.unattempted_count),
+        "status": row.status,
+        "started_at": row.started_at.isoformat() if row.started_at else _utcnow_iso(),
+        "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
+        **({"questions": questions} if questions is not None else {}),
+    }
+
+
+def serialize_mock_participant(row: MockRoomParticipant | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return {
+            "participant_key": str(row["participant_key"]),
+            "user_id": row.get("user_id"),
+            "email": str(row.get("email") or ""),
+            "display_name": str(row.get("display_name") or "Student"),
+            "is_host": bool(row.get("is_host", False)),
+            "invite_status": str(row.get("invite_status") or "joined"),
+            "answered_count": int(row.get("answered_count") or 0),
+            "score": int(row.get("score") or 0),
+            "correct_count": int(row.get("correct_count") or 0),
+            "wrong_count": int(row.get("wrong_count") or 0),
+            "time_taken_seconds": int(row.get("time_taken_seconds") or 0),
+            "answers": row.get("answers_json") or {},
+            "joined_at": str(row.get("joined_at") or _utcnow_iso()),
+            "submitted_at": str(row["submitted_at"]) if row.get("submitted_at") else None,
+        }
+    return {
+        "participant_key": row.participant_key,
+        "user_id": row.user_id,
+        "email": row.email or "",
+        "display_name": row.display_name,
+        "is_host": bool(row.is_host),
+        "invite_status": row.invite_status,
+        "answered_count": int(row.answered_count),
+        "score": int(row.score),
+        "correct_count": int(row.correct_count),
+        "wrong_count": int(row.wrong_count),
+        "time_taken_seconds": int(row.time_taken_seconds),
+        "answers": row.answers_json or {},
+        "joined_at": row.joined_at.isoformat() if row.joined_at else _utcnow_iso(),
+        "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
+    }
+
+
+def serialize_mock_room(
+    row: MockRoom | dict[str, Any],
+    participants: list[dict[str, Any]],
+    questions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return {
+            "id": str(row["id"]),
+            "room_code": str(row["room_code"]),
+            "host_user_id": str(row["host_user_id"]),
+            "host_name": str(row.get("host_name") or "Host"),
+            "title": str(row.get("title") or "Friend Mock Room"),
+            "config": row.get("config_json") or {},
+            "question_ids": row.get("question_ids_json") or [],
+            "duration_seconds": int(row.get("duration_seconds") or 0),
+            "status": str(row.get("status") or "waiting"),
+            "started_at": str(row["started_at"]) if row.get("started_at") else None,
+            "created_at": str(row.get("created_at") or _utcnow_iso()),
+            "participants": participants,
+            **({"questions": questions} if questions is not None else {}),
+        }
+    return {
+        "id": row.id,
+        "room_code": row.room_code,
+        "host_user_id": row.host_user_id,
+        "host_name": row.host_name,
+        "title": row.title,
+        "config": row.config_json or {},
+        "question_ids": row.question_ids_json or [],
+        "duration_seconds": int(row.duration_seconds),
+        "status": row.status,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else _utcnow_iso(),
+        "participants": participants,
+        **({"questions": questions} if questions is not None else {}),
+    }
 
 
 _VALID_DOUBT_SOURCES = {"pyq", "mock_test", "friend_room"}
@@ -1765,6 +2127,453 @@ class _SupabaseRestAdapter:
         resp.raise_for_status()
         return {"deleted": True, "question_id": question_id}
 
+    def _rest_load_question_pool(self, exam: str = "jee-main") -> list[dict[str, Any]]:
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"exam": f"eq.{exam}", "select": "*", "limit": "5000"},
+        )
+        resp.raise_for_status()
+        return [serialize_question_row(r) for r in (resp.json() or [])]
+
+    def _rest_load_questions_by_ids(self, q_ids: list[str]) -> list[dict[str, Any]]:
+        if not q_ids:
+            return []
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"in.({','.join(q_ids)})", "select": "*"},
+        )
+        resp.raise_for_status()
+        by_id = {str(r["id"]): serialize_question_row(r) for r in (resp.json() or [])}
+        return [by_id[qid] for qid in q_ids if qid in by_id]
+
+    def _rest_load_user_filter_sets(self, user_id: str) -> tuple[set[str], set[str], set[str]]:
+        att_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_user_attempts",
+            params={"user_id": f"eq.{user_id}", "select": "question_id,is_correct,attempted_at"},
+        )
+        attempted_ids: set[str] = set()
+        wrong_ids: set[str] = set()
+        if att_resp.status_code == 200:
+            for r in att_resp.json() or []:
+                if r.get("attempted_at"):
+                    qid = str(r["question_id"])
+                    attempted_ids.add(qid)
+                    if not r.get("is_correct"):
+                        wrong_ids.add(qid)
+
+        dq_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "status": "eq.unresolved", "select": "question_id"},
+        )
+        doubt_ids: set[str] = set()
+        if dq_resp.status_code == 200:
+            for r in dq_resp.json() or []:
+                doubt_ids.add(str(r["question_id"]))
+        return attempted_ids, wrong_ids, doubt_ids
+
+    def create_mock_test(
+        self, user_id: str, config: dict[str, Any], title: str, today_key: str
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        pool = self._rest_load_question_pool(str(config.get("exam") or "jee-main"))
+        attempted_ids, wrong_ids, doubt_ids = self._rest_load_user_filter_sets(user_id)
+        questions = _select_mock_questions_from_pool(
+            pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+        )
+        if not questions:
+            raise ValueError("No questions matched your mock test filters.")
+
+        duration_seconds = int(
+            _compute_mock_duration_seconds(
+                len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+            )
+            if config.get("auto_count", True) or not config.get("duration_seconds")
+            else config["duration_seconds"]
+        )
+        positive_marks = int(config.get("positive_marks") or 4)
+        now_iso = _utcnow_iso()
+        payload = {
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "title": (title or "Custom Mock Test")[:160],
+            "mode": "solo",
+            "room_id": None,
+            "config_json": config,
+            "question_ids_json": [str(q["id"]) for q in questions],
+            "answers_json": {},
+            "duration_seconds": duration_seconds,
+            "time_taken_seconds": 0,
+            "score": 0,
+            "max_score": len(questions) * positive_marks,
+            "correct_count": 0,
+            "wrong_count": 0,
+            "unattempted_count": len(questions),
+            "status": "in_progress",
+            "started_at": now_iso,
+        }
+        resp = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            json=payload,
+            headers={"Prefer": "return=representation"},
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_mock_tests table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        row = (resp.json() or [payload])[0]
+        return serialize_mock_test(row, questions)
+
+    def get_mock_test(self, user_id: str, test_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
+        )
+        resp.raise_for_status()
+        rows = resp.json() or []
+        if not rows:
+            raise ValueError("Mock test not found")
+        row = rows[0]
+        questions = self._rest_load_questions_by_ids(list(row.get("question_ids_json") or []))
+        return serialize_mock_test(row, questions)
+
+    def submit_mock_test(
+        self,
+        user_id: str,
+        test_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
+        )
+        resp.raise_for_status()
+        rows = resp.json() or []
+        if not rows:
+            raise ValueError("Mock test not found")
+        row = rows[0]
+        questions = self._rest_load_questions_by_ids(list(row.get("question_ids_json") or []))
+        cfg = row.get("config_json") or {}
+        pos = int(cfg.get("positive_marks") or 4)
+        neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+        graded = _grade_mock_answers(questions, answers, pos, neg)
+
+        now_iso = _utcnow_iso()
+        patch = {
+            "answers_json": answers,
+            "time_taken_seconds": max(0, int(time_taken_seconds)),
+            "score": graded["score"],
+            "max_score": graded["max_score"],
+            "correct_count": graded["correct_count"],
+            "wrong_count": graded["wrong_count"],
+            "unattempted_count": graded["unattempted_count"],
+            "status": "submitted",
+            "submitted_at": now_iso,
+        }
+        upd = self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}"},
+            json=patch,
+            headers={"Prefer": "return=representation"},
+        )
+        upd.raise_for_status()
+        updated = (upd.json() or [{**row, **patch}])[0]
+        result = serialize_mock_test(updated, questions)
+        result["by_subject"] = graded["by_subject"]
+        return result
+
+    def list_mock_history(self, user_id: str, today_key: str) -> list[dict[str, Any]]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": "started_at.desc",
+                "limit": "20",
+            },
+        )
+        if _is_missing_relation_rest(resp):
+            return []
+        resp.raise_for_status()
+        return [serialize_mock_test(r) for r in (resp.json() or [])]
+
+    def create_mock_room(
+        self,
+        user_id: str,
+        host_name: str,
+        host_email: str,
+        title: str,
+        config: dict[str, Any],
+        invite_emails: list[str],
+        today_key: str,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        pool = self._rest_load_question_pool(str(config.get("exam") or "jee-main"))
+        attempted_ids, wrong_ids, doubt_ids = self._rest_load_user_filter_sets(user_id)
+        questions = _select_mock_questions_from_pool(
+            pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+        )
+        if not questions:
+            raise ValueError("No questions matched your mock room filters.")
+
+        duration_seconds = int(
+            _compute_mock_duration_seconds(
+                len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+            )
+            if config.get("auto_count", True) or not config.get("duration_seconds")
+            else config["duration_seconds"]
+        )
+        room_id = str(uuid.uuid4())
+        room_code = _generate_room_code()
+        now_iso = _utcnow_iso()
+        room_payload = {
+            "id": room_id,
+            "room_code": room_code,
+            "host_user_id": user_id,
+            "host_name": (host_name or "Host")[:120],
+            "title": (title or "Friend Mock Room")[:160],
+            "config_json": config,
+            "question_ids_json": [str(q["id"]) for q in questions],
+            "duration_seconds": duration_seconds,
+            "status": "waiting",
+            "started_at": None,
+            "created_at": now_iso,
+        }
+        r_resp = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            json=room_payload,
+            headers={"Prefer": "return=representation"},
+        )
+        if _is_missing_relation_rest(r_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_mock_rooms table is missing in Supabase. Run Backend/schema.sql."
+            )
+        r_resp.raise_for_status()
+        room_row = (r_resp.json() or [room_payload])[0]
+
+        participants_rows = [
+            {
+                "room_id": room_id,
+                "participant_key": user_id,
+                "user_id": user_id,
+                "email": host_email or "",
+                "display_name": (host_name or "Host")[:120],
+                "is_host": True,
+                "invite_status": "joined",
+                "answered_count": 0,
+                "score": 0,
+                "correct_count": 0,
+                "wrong_count": 0,
+                "time_taken_seconds": 0,
+                "answers_json": {},
+                "joined_at": now_iso,
+            }
+        ]
+        for em in invite_emails:
+            clean_em = em.strip().lower()
+            if clean_em and clean_em != (host_email or "").strip().lower():
+                participants_rows.append(
+                    {
+                        "room_id": room_id,
+                        "participant_key": f"email:{clean_em}",
+                        "user_id": None,
+                        "email": clean_em,
+                        "display_name": clean_em.split("@")[0][:120],
+                        "is_host": False,
+                        "invite_status": "invited",
+                        "answered_count": 0,
+                        "score": 0,
+                        "correct_count": 0,
+                        "wrong_count": 0,
+                        "time_taken_seconds": 0,
+                        "answers_json": {},
+                        "joined_at": now_iso,
+                    }
+                )
+        self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+            json=participants_rows,
+            headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        ).raise_for_status()
+
+        return serialize_mock_room(
+            room_row,
+            [serialize_mock_participant(p) for p in participants_rows],
+            questions,
+        )
+
+    def get_mock_room(self, room_code: str, user_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        code = room_code.strip().upper()
+        r_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            params={"room_code": f"eq.{code}", "select": "*", "limit": "1"},
+        )
+        r_resp.raise_for_status()
+        rooms = r_resp.json() or []
+        if not rooms:
+            raise ValueError(f"Room '{code}' not found")
+        room_row = rooms[0]
+
+        p_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room_row['id']}", "select": "*", "order": "joined_at.asc"},
+        )
+        p_resp.raise_for_status()
+        parts = [serialize_mock_participant(p) for p in (p_resp.json() or [])]
+
+        include_questions = room_row.get("status") != "waiting" or room_row.get("host_user_id") == user_id
+        questions = (
+            self._rest_load_questions_by_ids(list(room_row.get("question_ids_json") or []))
+            if include_questions
+            else None
+        )
+        return serialize_mock_room(room_row, parts, questions)
+
+    def join_mock_room(
+        self, room_code: str, user_id: str, display_name: str, email: str, today_key: str
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        code = room_code.strip().upper()
+        r_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            params={"room_code": f"eq.{code}", "select": "*", "limit": "1"},
+        )
+        r_resp.raise_for_status()
+        rooms = r_resp.json() or []
+        if not rooms:
+            raise ValueError(f"Room '{code}' not found")
+        room_row = rooms[0]
+        room_id = str(room_row["id"])
+
+        clean_email = (email or "").strip().lower()
+        if clean_email:
+            self.client.delete(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+                params={"room_id": f"eq.{room_id}", "participant_key": f"eq.email:{clean_email}"},
+            )
+
+        existing_p = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room_id}", "participant_key": f"eq.{user_id}", "limit": "1"},
+        )
+        if not (existing_p.json() or []):
+            next_status = "in_progress" if room_row.get("status") == "active" else "joined"
+            self.client.post(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+                json={
+                    "room_id": room_id,
+                    "participant_key": user_id,
+                    "user_id": user_id,
+                    "email": clean_email,
+                    "display_name": (display_name or "Friend")[:120],
+                    "is_host": room_row.get("host_user_id") == user_id,
+                    "invite_status": next_status,
+                    "joined_at": _utcnow_iso(),
+                },
+                headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            ).raise_for_status()
+
+        return self.get_mock_room(code, user_id, today_key)
+
+    def invite_to_mock_room(
+        self, room_code: str, host_user_id: str, emails: list[str], today_key: str
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, host_user_id, today_key)
+        if room["host_user_id"] != host_user_id:
+            raise PermissionError("Only the room host can send invitations")
+        now_iso = _utcnow_iso()
+        rows = []
+        for em in emails:
+            clean_em = em.strip().lower()
+            if clean_em:
+                rows.append(
+                    {
+                        "room_id": room["id"],
+                        "participant_key": f"email:{clean_em}",
+                        "user_id": None,
+                        "email": clean_em,
+                        "display_name": clean_em.split("@")[0][:120],
+                        "is_host": False,
+                        "invite_status": "invited",
+                        "joined_at": now_iso,
+                    }
+                )
+        if rows:
+            self.client.post(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+                json=rows,
+                headers={"Prefer": "resolution=ignore-duplicates,return=minimal"},
+            ).raise_for_status()
+        return self.get_mock_room(room_code, host_user_id, today_key)
+
+    def start_mock_room(self, room_code: str, host_user_id: str, today_key: str) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, host_user_id, today_key)
+        if room["host_user_id"] != host_user_id:
+            raise PermissionError("Only the room host can start the mock test")
+        if room["status"] == "waiting":
+            self.client.patch(
+                f"{self.base_url}/rest/v1/rankup_mock_rooms",
+                params={"id": f"eq.{room['id']}"},
+                json={"status": "active", "started_at": _utcnow_iso()},
+            ).raise_for_status()
+            self.client.patch(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+                params={"room_id": f"eq.{room['id']}", "invite_status": "eq.joined"},
+                json={"invite_status": "in_progress"},
+            ).raise_for_status()
+        return self.get_mock_room(room_code, host_user_id, today_key)
+
+    def update_mock_room_progress(
+        self, room_code: str, user_id: str, answered_count: int, today_key: str
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, user_id, today_key)
+        self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room['id']}", "participant_key": f"eq.{user_id}"},
+            json={"answered_count": max(0, int(answered_count))},
+        ).raise_for_status()
+        return {"ok": True}
+
+    def submit_mock_room(
+        self,
+        room_code: str,
+        user_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str,
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, user_id, today_key)
+        questions = self._rest_load_questions_by_ids(list(room.get("question_ids") or []))
+        cfg = room.get("config") or {}
+        pos = int(cfg.get("positive_marks") or 4)
+        neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+        graded = _grade_mock_answers(questions, answers, pos, neg)
+        answered_count = sum(1 for v in answers.values() if str(v or "").strip())
+
+        self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room['id']}", "participant_key": f"eq.{user_id}"},
+            json={
+                "invite_status": "submitted",
+                "answered_count": answered_count,
+                "score": graded["score"],
+                "correct_count": graded["correct_count"],
+                "wrong_count": graded["wrong_count"],
+                "time_taken_seconds": max(0, int(time_taken_seconds)),
+                "answers_json": answers,
+                "submitted_at": _utcnow_iso(),
+            },
+        ).raise_for_status()
+        updated_room = self.get_mock_room(room_code, user_id, today_key)
+        updated_room["by_subject"] = graded["by_subject"]
+        return updated_room
+
     def track_video_progress(
         self,
         user_id: str,
@@ -2082,6 +2891,453 @@ class _SupabaseRestAdapter:
             )
         resp.raise_for_status()
         return {"deleted": True, "question_id": question_id}
+
+    def _rest_load_question_pool(self, exam: str = "jee-main") -> list[dict[str, Any]]:
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"exam": f"eq.{exam}", "select": "*", "limit": "5000"},
+        )
+        resp.raise_for_status()
+        return [serialize_question_row(r) for r in (resp.json() or [])]
+
+    def _rest_load_questions_by_ids(self, q_ids: list[str]) -> list[dict[str, Any]]:
+        if not q_ids:
+            return []
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"in.({','.join(q_ids)})", "select": "*"},
+        )
+        resp.raise_for_status()
+        by_id = {str(r["id"]): serialize_question_row(r) for r in (resp.json() or [])}
+        return [by_id[qid] for qid in q_ids if qid in by_id]
+
+    def _rest_load_user_filter_sets(self, user_id: str) -> tuple[set[str], set[str], set[str]]:
+        att_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_user_attempts",
+            params={"user_id": f"eq.{user_id}", "select": "question_id,is_correct,attempted_at"},
+        )
+        attempted_ids: set[str] = set()
+        wrong_ids: set[str] = set()
+        if att_resp.status_code == 200:
+            for r in att_resp.json() or []:
+                if r.get("attempted_at"):
+                    qid = str(r["question_id"])
+                    attempted_ids.add(qid)
+                    if not r.get("is_correct"):
+                        wrong_ids.add(qid)
+
+        dq_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "status": "eq.unresolved", "select": "question_id"},
+        )
+        doubt_ids: set[str] = set()
+        if dq_resp.status_code == 200:
+            for r in dq_resp.json() or []:
+                doubt_ids.add(str(r["question_id"]))
+        return attempted_ids, wrong_ids, doubt_ids
+
+    def create_mock_test(
+        self, user_id: str, config: dict[str, Any], title: str, today_key: str
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        pool = self._rest_load_question_pool(str(config.get("exam") or "jee-main"))
+        attempted_ids, wrong_ids, doubt_ids = self._rest_load_user_filter_sets(user_id)
+        questions = _select_mock_questions_from_pool(
+            pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+        )
+        if not questions:
+            raise ValueError("No questions matched your mock test filters.")
+
+        duration_seconds = int(
+            _compute_mock_duration_seconds(
+                len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+            )
+            if config.get("auto_count", True) or not config.get("duration_seconds")
+            else config["duration_seconds"]
+        )
+        positive_marks = int(config.get("positive_marks") or 4)
+        now_iso = _utcnow_iso()
+        payload = {
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "title": (title or "Custom Mock Test")[:160],
+            "mode": "solo",
+            "room_id": None,
+            "config_json": config,
+            "question_ids_json": [str(q["id"]) for q in questions],
+            "answers_json": {},
+            "duration_seconds": duration_seconds,
+            "time_taken_seconds": 0,
+            "score": 0,
+            "max_score": len(questions) * positive_marks,
+            "correct_count": 0,
+            "wrong_count": 0,
+            "unattempted_count": len(questions),
+            "status": "in_progress",
+            "started_at": now_iso,
+        }
+        resp = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            json=payload,
+            headers={"Prefer": "return=representation"},
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_mock_tests table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        row = (resp.json() or [payload])[0]
+        return serialize_mock_test(row, questions)
+
+    def get_mock_test(self, user_id: str, test_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
+        )
+        resp.raise_for_status()
+        rows = resp.json() or []
+        if not rows:
+            raise ValueError("Mock test not found")
+        row = rows[0]
+        questions = self._rest_load_questions_by_ids(list(row.get("question_ids_json") or []))
+        return serialize_mock_test(row, questions)
+
+    def submit_mock_test(
+        self,
+        user_id: str,
+        test_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
+        )
+        resp.raise_for_status()
+        rows = resp.json() or []
+        if not rows:
+            raise ValueError("Mock test not found")
+        row = rows[0]
+        questions = self._rest_load_questions_by_ids(list(row.get("question_ids_json") or []))
+        cfg = row.get("config_json") or {}
+        pos = int(cfg.get("positive_marks") or 4)
+        neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+        graded = _grade_mock_answers(questions, answers, pos, neg)
+
+        now_iso = _utcnow_iso()
+        patch = {
+            "answers_json": answers,
+            "time_taken_seconds": max(0, int(time_taken_seconds)),
+            "score": graded["score"],
+            "max_score": graded["max_score"],
+            "correct_count": graded["correct_count"],
+            "wrong_count": graded["wrong_count"],
+            "unattempted_count": graded["unattempted_count"],
+            "status": "submitted",
+            "submitted_at": now_iso,
+        }
+        upd = self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={"id": f"eq.{test_id}", "user_id": f"eq.{user_id}"},
+            json=patch,
+            headers={"Prefer": "return=representation"},
+        )
+        upd.raise_for_status()
+        updated = (upd.json() or [{**row, **patch}])[0]
+        result = serialize_mock_test(updated, questions)
+        result["by_subject"] = graded["by_subject"]
+        return result
+
+    def list_mock_history(self, user_id: str, today_key: str) -> list[dict[str, Any]]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_tests",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": "started_at.desc",
+                "limit": "20",
+            },
+        )
+        if _is_missing_relation_rest(resp):
+            return []
+        resp.raise_for_status()
+        return [serialize_mock_test(r) for r in (resp.json() or [])]
+
+    def create_mock_room(
+        self,
+        user_id: str,
+        host_name: str,
+        host_email: str,
+        title: str,
+        config: dict[str, Any],
+        invite_emails: list[str],
+        today_key: str,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        pool = self._rest_load_question_pool(str(config.get("exam") or "jee-main"))
+        attempted_ids, wrong_ids, doubt_ids = self._rest_load_user_filter_sets(user_id)
+        questions = _select_mock_questions_from_pool(
+            pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+        )
+        if not questions:
+            raise ValueError("No questions matched your mock room filters.")
+
+        duration_seconds = int(
+            _compute_mock_duration_seconds(
+                len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+            )
+            if config.get("auto_count", True) or not config.get("duration_seconds")
+            else config["duration_seconds"]
+        )
+        room_id = str(uuid.uuid4())
+        room_code = _generate_room_code()
+        now_iso = _utcnow_iso()
+        room_payload = {
+            "id": room_id,
+            "room_code": room_code,
+            "host_user_id": user_id,
+            "host_name": (host_name or "Host")[:120],
+            "title": (title or "Friend Mock Room")[:160],
+            "config_json": config,
+            "question_ids_json": [str(q["id"]) for q in questions],
+            "duration_seconds": duration_seconds,
+            "status": "waiting",
+            "started_at": None,
+            "created_at": now_iso,
+        }
+        r_resp = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            json=room_payload,
+            headers={"Prefer": "return=representation"},
+        )
+        if _is_missing_relation_rest(r_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_mock_rooms table is missing in Supabase. Run Backend/schema.sql."
+            )
+        r_resp.raise_for_status()
+        room_row = (r_resp.json() or [room_payload])[0]
+
+        participants_rows = [
+            {
+                "room_id": room_id,
+                "participant_key": user_id,
+                "user_id": user_id,
+                "email": host_email or "",
+                "display_name": (host_name or "Host")[:120],
+                "is_host": True,
+                "invite_status": "joined",
+                "answered_count": 0,
+                "score": 0,
+                "correct_count": 0,
+                "wrong_count": 0,
+                "time_taken_seconds": 0,
+                "answers_json": {},
+                "joined_at": now_iso,
+            }
+        ]
+        for em in invite_emails:
+            clean_em = em.strip().lower()
+            if clean_em and clean_em != (host_email or "").strip().lower():
+                participants_rows.append(
+                    {
+                        "room_id": room_id,
+                        "participant_key": f"email:{clean_em}",
+                        "user_id": None,
+                        "email": clean_em,
+                        "display_name": clean_em.split("@")[0][:120],
+                        "is_host": False,
+                        "invite_status": "invited",
+                        "answered_count": 0,
+                        "score": 0,
+                        "correct_count": 0,
+                        "wrong_count": 0,
+                        "time_taken_seconds": 0,
+                        "answers_json": {},
+                        "joined_at": now_iso,
+                    }
+                )
+        self.client.post(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+            json=participants_rows,
+            headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        ).raise_for_status()
+
+        return serialize_mock_room(
+            room_row,
+            [serialize_mock_participant(p) for p in participants_rows],
+            questions,
+        )
+
+    def get_mock_room(self, room_code: str, user_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        code = room_code.strip().upper()
+        r_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            params={"room_code": f"eq.{code}", "select": "*", "limit": "1"},
+        )
+        r_resp.raise_for_status()
+        rooms = r_resp.json() or []
+        if not rooms:
+            raise ValueError(f"Room '{code}' not found")
+        room_row = rooms[0]
+
+        p_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room_row['id']}", "select": "*", "order": "joined_at.asc"},
+        )
+        p_resp.raise_for_status()
+        parts = [serialize_mock_participant(p) for p in (p_resp.json() or [])]
+
+        include_questions = room_row.get("status") != "waiting" or room_row.get("host_user_id") == user_id
+        questions = (
+            self._rest_load_questions_by_ids(list(room_row.get("question_ids_json") or []))
+            if include_questions
+            else None
+        )
+        return serialize_mock_room(room_row, parts, questions)
+
+    def join_mock_room(
+        self, room_code: str, user_id: str, display_name: str, email: str, today_key: str
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        code = room_code.strip().upper()
+        r_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_rooms",
+            params={"room_code": f"eq.{code}", "select": "*", "limit": "1"},
+        )
+        r_resp.raise_for_status()
+        rooms = r_resp.json() or []
+        if not rooms:
+            raise ValueError(f"Room '{code}' not found")
+        room_row = rooms[0]
+        room_id = str(room_row["id"])
+
+        clean_email = (email or "").strip().lower()
+        if clean_email:
+            self.client.delete(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+                params={"room_id": f"eq.{room_id}", "participant_key": f"eq.email:{clean_email}"},
+            )
+
+        existing_p = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room_id}", "participant_key": f"eq.{user_id}", "limit": "1"},
+        )
+        if not (existing_p.json() or []):
+            next_status = "in_progress" if room_row.get("status") == "active" else "joined"
+            self.client.post(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+                json={
+                    "room_id": room_id,
+                    "participant_key": user_id,
+                    "user_id": user_id,
+                    "email": clean_email,
+                    "display_name": (display_name or "Friend")[:120],
+                    "is_host": room_row.get("host_user_id") == user_id,
+                    "invite_status": next_status,
+                    "joined_at": _utcnow_iso(),
+                },
+                headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            ).raise_for_status()
+
+        return self.get_mock_room(code, user_id, today_key)
+
+    def invite_to_mock_room(
+        self, room_code: str, host_user_id: str, emails: list[str], today_key: str
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, host_user_id, today_key)
+        if room["host_user_id"] != host_user_id:
+            raise PermissionError("Only the room host can send invitations")
+        now_iso = _utcnow_iso()
+        rows = []
+        for em in emails:
+            clean_em = em.strip().lower()
+            if clean_em:
+                rows.append(
+                    {
+                        "room_id": room["id"],
+                        "participant_key": f"email:{clean_em}",
+                        "user_id": None,
+                        "email": clean_em,
+                        "display_name": clean_em.split("@")[0][:120],
+                        "is_host": False,
+                        "invite_status": "invited",
+                        "joined_at": now_iso,
+                    }
+                )
+        if rows:
+            self.client.post(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants?on_conflict=room_id,participant_key",
+                json=rows,
+                headers={"Prefer": "resolution=ignore-duplicates,return=minimal"},
+            ).raise_for_status()
+        return self.get_mock_room(room_code, host_user_id, today_key)
+
+    def start_mock_room(self, room_code: str, host_user_id: str, today_key: str) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, host_user_id, today_key)
+        if room["host_user_id"] != host_user_id:
+            raise PermissionError("Only the room host can start the mock test")
+        if room["status"] == "waiting":
+            self.client.patch(
+                f"{self.base_url}/rest/v1/rankup_mock_rooms",
+                params={"id": f"eq.{room['id']}"},
+                json={"status": "active", "started_at": _utcnow_iso()},
+            ).raise_for_status()
+            self.client.patch(
+                f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+                params={"room_id": f"eq.{room['id']}", "invite_status": "eq.joined"},
+                json={"invite_status": "in_progress"},
+            ).raise_for_status()
+        return self.get_mock_room(room_code, host_user_id, today_key)
+
+    def update_mock_room_progress(
+        self, room_code: str, user_id: str, answered_count: int, today_key: str
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, user_id, today_key)
+        self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room['id']}", "participant_key": f"eq.{user_id}"},
+            json={"answered_count": max(0, int(answered_count))},
+        ).raise_for_status()
+        return {"ok": True}
+
+    def submit_mock_room(
+        self,
+        room_code: str,
+        user_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str,
+    ) -> dict[str, Any]:
+        room = self.get_mock_room(room_code, user_id, today_key)
+        questions = self._rest_load_questions_by_ids(list(room.get("question_ids") or []))
+        cfg = room.get("config") or {}
+        pos = int(cfg.get("positive_marks") or 4)
+        neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+        graded = _grade_mock_answers(questions, answers, pos, neg)
+        answered_count = sum(1 for v in answers.values() if str(v or "").strip())
+
+        self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_mock_room_participants",
+            params={"room_id": f"eq.{room['id']}", "participant_key": f"eq.{user_id}"},
+            json={
+                "invite_status": "submitted",
+                "answered_count": answered_count,
+                "score": graded["score"],
+                "correct_count": graded["correct_count"],
+                "wrong_count": graded["wrong_count"],
+                "time_taken_seconds": max(0, int(time_taken_seconds)),
+                "answers_json": answers,
+                "submitted_at": _utcnow_iso(),
+            },
+        ).raise_for_status()
+        updated_room = self.get_mock_room(room_code, user_id, today_key)
+        updated_room["by_subject"] = graded["by_subject"]
+        return updated_room
 
 
 class DatabaseManager:
@@ -3524,6 +4780,436 @@ class DatabaseManager:
         return self._run_db_op(
             _pg,
             lambda rest: rest.delete_doubt_item(user_id, question_id, safe_today),
+        )
+
+    def _pg_load_question_pool(self, session: Session, exam: str) -> list[dict[str, Any]]:
+        rows = session.scalars(select(Question).where(Question.exam == exam)).all()
+        return [serialize_question_row(r) for r in rows]
+
+    def _pg_load_questions_by_ids(self, session: Session, q_ids: list[str]) -> list[dict[str, Any]]:
+        if not q_ids:
+            return []
+        rows = session.scalars(select(Question).where(Question.id.in_(q_ids))).all()
+        by_id = {r.id: serialize_question_row(r) for r in rows}
+        return [by_id[qid] for qid in q_ids if qid in by_id]
+
+    def _pg_load_user_filter_sets(self, session: Session, user_id: str) -> tuple[set[str], set[str], set[str]]:
+        att_rows = session.scalars(select(UserAttempt).where(UserAttempt.user_id == user_id)).all()
+        attempted_ids = {r.question_id for r in att_rows if r.attempted_at is not None}
+        wrong_ids = {r.question_id for r in att_rows if r.attempted_at is not None and not r.is_correct}
+        dq_rows = session.scalars(
+            select(DoubtQueueItem).where(
+                DoubtQueueItem.user_id == user_id, DoubtQueueItem.status == "unresolved"
+            )
+        ).all()
+        doubt_ids = {r.question_id for r in dq_rows}
+        return attempted_ids, wrong_ids, doubt_ids
+
+    def create_mock_test(
+        self, user_id: str, config: dict[str, Any], title: str = "Custom Mock Test", today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                pool = self._pg_load_question_pool(session, str(config.get("exam") or "jee-main"))
+                attempted_ids, wrong_ids, doubt_ids = self._pg_load_user_filter_sets(session, user.id)
+                questions = _select_mock_questions_from_pool(
+                    pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+                )
+                if not questions:
+                    raise ValueError("No questions matched your mock test filters.")
+
+                duration_seconds = int(
+                    config.get("duration_seconds")
+                    or _compute_mock_duration_seconds(
+                        len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+                    )
+                )
+                positive_marks = int(config.get("positive_marks") or 4)
+                row = MockTestSession(
+                    user_id=user.id,
+                    title=(title or "Custom Mock Test")[:160],
+                    mode="solo",
+                    config_json=config,
+                    question_ids_json=[str(q["id"]) for q in questions],
+                    answers_json={},
+                    duration_seconds=duration_seconds,
+                    max_score=len(questions) * positive_marks,
+                    unattempted_count=len(questions),
+                    status="in_progress",
+                )
+                session.add(row)
+                session.commit()
+                return serialize_mock_test(row, questions)
+
+        return self._run_db_op(
+            _pg, lambda rest: rest.create_mock_test(user_id, config, title, safe_today)
+        )
+
+    def get_mock_test(
+        self, user_id: str, test_id: str, today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                row = session.scalar(
+                    select(MockTestSession).where(
+                        MockTestSession.id == test_id, MockTestSession.user_id == user.id
+                    )
+                )
+                if row is None:
+                    raise ValueError("Mock test not found")
+                questions = self._pg_load_questions_by_ids(session, list(row.question_ids_json or []))
+                return serialize_mock_test(row, questions)
+
+        return self._run_db_op(_pg, lambda rest: rest.get_mock_test(user_id, test_id, safe_today))
+
+    def submit_mock_test(
+        self,
+        user_id: str,
+        test_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                row = session.scalar(
+                    select(MockTestSession).where(
+                        MockTestSession.id == test_id, MockTestSession.user_id == user.id
+                    )
+                )
+                if row is None:
+                    raise ValueError("Mock test not found")
+                questions = self._pg_load_questions_by_ids(session, list(row.question_ids_json or []))
+                cfg = row.config_json or {}
+                pos = int(cfg.get("positive_marks") or 4)
+                neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+                graded = _grade_mock_answers(questions, answers, pos, neg)
+
+                row.answers_json = answers
+                row.time_taken_seconds = max(0, int(time_taken_seconds))
+                row.score = graded["score"]
+                row.max_score = graded["max_score"]
+                row.correct_count = graded["correct_count"]
+                row.wrong_count = graded["wrong_count"]
+                row.unattempted_count = graded["unattempted_count"]
+                row.status = "submitted"
+                row.submitted_at = _utcnow()
+                session.commit()
+                res = serialize_mock_test(row, questions)
+                res["by_subject"] = graded["by_subject"]
+                return res
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.submit_mock_test(user_id, test_id, answers, time_taken_seconds, safe_today),
+        )
+
+    def list_mock_history(
+        self, user_id: str, today_key: str | None = None
+    ) -> list[dict[str, Any]]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> list[dict[str, Any]]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                rows = session.scalars(
+                    select(MockTestSession)
+                    .where(MockTestSession.user_id == user.id)
+                    .order_by(desc(MockTestSession.started_at))
+                    .limit(20)
+                ).all()
+                return [serialize_mock_test(r) for r in rows]
+
+        return self._run_db_op(_pg, lambda rest: rest.list_mock_history(user_id, safe_today))
+
+    def create_mock_room(
+        self,
+        user_id: str,
+        host_name: str,
+        host_email: str,
+        title: str,
+        config: dict[str, Any],
+        invite_emails: list[str],
+        today_key: str | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                pool = self._pg_load_question_pool(session, str(config.get("exam") or "jee-main"))
+                attempted_ids, wrong_ids, doubt_ids = self._pg_load_user_filter_sets(session, user.id)
+                questions = _select_mock_questions_from_pool(
+                    pool, config=config, attempted_ids=attempted_ids, wrong_ids=wrong_ids, doubt_ids=doubt_ids
+                )
+                if not questions:
+                    raise ValueError("No questions matched your mock room filters.")
+
+                duration_seconds = int(
+                    config.get("duration_seconds")
+                    or _compute_mock_duration_seconds(
+                        len(questions), config.get("subjects"), str(config.get("pace") or "standard")
+                    )
+                )
+                room = MockRoom(
+                    room_code=_generate_room_code(),
+                    host_user_id=user.id,
+                    host_name=(host_name or "Host")[:120],
+                    title=(title or "Friend Mock Room")[:160],
+                    config_json=config,
+                    question_ids_json=[str(q["id"]) for q in questions],
+                    duration_seconds=duration_seconds,
+                    status="waiting",
+                )
+                session.add(room)
+                session.flush()
+
+                parts: list[MockRoomParticipant] = [
+                    MockRoomParticipant(
+                        room_id=room.id,
+                        participant_key=user.id,
+                        user_id=user.id,
+                        email=host_email or "",
+                        display_name=(host_name or "Host")[:120],
+                        is_host=True,
+                        invite_status="joined",
+                    )
+                ]
+                for em in invite_emails:
+                    clean_em = em.strip().lower()
+                    if clean_em and clean_em != (host_email or "").strip().lower():
+                        parts.append(
+                            MockRoomParticipant(
+                                room_id=room.id,
+                                participant_key=f"email:{clean_em}",
+                                user_id=None,
+                                email=clean_em,
+                                display_name=clean_em.split("@")[0][:120],
+                                is_host=False,
+                                invite_status="invited",
+                            )
+                        )
+                session.add_all(parts)
+                session.commit()
+                return serialize_mock_room(
+                    room, [serialize_mock_participant(p) for p in parts], questions
+                )
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.create_mock_room(
+                user_id, host_name, host_email, title, config, invite_emails, safe_today
+            ),
+        )
+
+    def get_mock_room(
+        self, room_code: str, user_id: str, today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                self._ensure_pg_progress_user(session, user_id, safe_today)
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                parts = session.scalars(
+                    select(MockRoomParticipant)
+                    .where(MockRoomParticipant.room_id == room.id)
+                    .order_by(MockRoomParticipant.joined_at.asc())
+                ).all()
+                include_questions = room.status != "waiting" or room.host_user_id == user_id
+                questions = (
+                    self._pg_load_questions_by_ids(session, list(room.question_ids_json or []))
+                    if include_questions
+                    else None
+                )
+                return serialize_mock_room(
+                    room, [serialize_mock_participant(p) for p in parts], questions
+                )
+
+        return self._run_db_op(_pg, lambda rest: rest.get_mock_room(code, user_id, safe_today))
+
+    def join_mock_room(
+        self,
+        room_code: str,
+        user_id: str,
+        display_name: str,
+        email: str = "",
+        today_key: str | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                clean_email = (email or "").strip().lower()
+                if clean_email:
+                    inv = session.get(MockRoomParticipant, (room.id, f"email:{clean_email}"))
+                    if inv is not None:
+                        session.delete(inv)
+                existing = session.get(MockRoomParticipant, (room.id, user.id))
+                if existing is None:
+                    session.add(
+                        MockRoomParticipant(
+                            room_id=room.id,
+                            participant_key=user.id,
+                            user_id=user.id,
+                            email=clean_email,
+                            display_name=(display_name or "Friend")[:120],
+                            is_host=room.host_user_id == user.id,
+                            invite_status="in_progress" if room.status == "active" else "joined",
+                        )
+                    )
+                session.commit()
+                return self.get_mock_room(code, user.id, safe_today)
+
+        return self._run_db_op(
+            _pg, lambda rest: rest.join_mock_room(code, user_id, display_name, email, safe_today)
+        )
+
+    def invite_to_mock_room(
+        self, room_code: str, host_user_id: str, emails: list[str], today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                if room.host_user_id != host_user_id:
+                    raise PermissionError("Only the room host can send invitations")
+                for em in emails:
+                    clean_em = em.strip().lower()
+                    if not clean_em:
+                        continue
+                    key = f"email:{clean_em}"
+                    if session.get(MockRoomParticipant, (room.id, key)) is None:
+                        session.add(
+                            MockRoomParticipant(
+                                room_id=room.id,
+                                participant_key=key,
+                                user_id=None,
+                                email=clean_em,
+                                display_name=clean_em.split("@")[0][:120],
+                                is_host=False,
+                                invite_status="invited",
+                            )
+                        )
+                session.commit()
+                return self.get_mock_room(code, host_user_id, safe_today)
+
+        return self._run_db_op(
+            _pg, lambda rest: rest.invite_to_mock_room(code, host_user_id, emails, safe_today)
+        )
+
+    def start_mock_room(
+        self, room_code: str, host_user_id: str, today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                if room.host_user_id != host_user_id:
+                    raise PermissionError("Only the room host can start the mock test")
+                if room.status == "waiting":
+                    room.status = "active"
+                    room.started_at = _utcnow()
+                    parts = session.scalars(
+                        select(MockRoomParticipant).where(MockRoomParticipant.room_id == room.id)
+                    ).all()
+                    for p in parts:
+                        if p.invite_status == "joined":
+                            p.invite_status = "in_progress"
+                    session.commit()
+                return self.get_mock_room(code, host_user_id, safe_today)
+
+        return self._run_db_op(
+            _pg, lambda rest: rest.start_mock_room(code, host_user_id, safe_today)
+        )
+
+    def update_mock_room_progress(
+        self, room_code: str, user_id: str, answered_count: int, today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                p = session.get(MockRoomParticipant, (room.id, user_id))
+                if p is not None:
+                    p.answered_count = max(0, int(answered_count))
+                    session.commit()
+                return {"ok": True}
+
+        return self._run_db_op(
+            _pg, lambda rest: rest.update_mock_room_progress(code, user_id, answered_count, safe_today)
+        )
+
+    def submit_mock_room(
+        self,
+        room_code: str,
+        user_id: str,
+        answers: dict[str, str],
+        time_taken_seconds: int,
+        today_key: str | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        code = room_code.strip().upper()
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                room = session.scalar(select(MockRoom).where(MockRoom.room_code == code))
+                if room is None:
+                    raise ValueError(f"Room '{code}' not found")
+                questions = self._pg_load_questions_by_ids(session, list(room.question_ids_json or []))
+                cfg = room.config_json or {}
+                pos = int(cfg.get("positive_marks") or 4)
+                neg = int(cfg.get("negative_marks") if cfg.get("negative_marks") is not None else 1)
+                graded = _grade_mock_answers(questions, answers, pos, neg)
+                answered_count = sum(1 for v in answers.values() if str(v or "").strip())
+
+                p = session.get(MockRoomParticipant, (room.id, user_id))
+                if p is not None:
+                    p.invite_status = "submitted"
+                    p.answered_count = answered_count
+                    p.score = graded["score"]
+                    p.correct_count = graded["correct_count"]
+                    p.wrong_count = graded["wrong_count"]
+                    p.time_taken_seconds = max(0, int(time_taken_seconds))
+                    p.answers_json = answers
+                    p.submitted_at = _utcnow()
+                    session.commit()
+                res = self.get_mock_room(code, user_id, safe_today)
+                res["by_subject"] = graded["by_subject"]
+                return res
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.submit_mock_room(code, user_id, answers, time_taken_seconds, safe_today),
         )
 
 
