@@ -78,7 +78,7 @@ export async function proxyToFastApi(path: string, init?: RequestInit): Promise<
 export async function proxyProgressToFastApi(
   request: Request,
   path: string,
-  method: "GET" | "POST" = "GET"
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET"
 ): Promise<NextResponse> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
@@ -98,7 +98,7 @@ export async function proxyProgressToFastApi(
   }
 
   let body: string | undefined;
-  if (method !== "GET") {
+  if (method === "POST" || method === "PATCH") {
     headers["Content-Type"] = "application/json";
     body = await request.text();
   }

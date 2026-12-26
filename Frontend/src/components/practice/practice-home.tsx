@@ -857,6 +857,19 @@ export function PracticeHome() {
                   );
                 }
 
+                if (id === "notes") {
+                  return (
+                    <Link
+                      key={id}
+                      href="/practice/notebooks"
+                      onClick={(e) => e.stopPropagation()}
+                      className={tabClass}
+                    >
+                      {inner}
+                    </Link>
+                  );
+                }
+
                 return (
                   <button
                     key={id}

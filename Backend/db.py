@@ -315,6 +315,197 @@ class SavedVideo(Base):
     )
 
 
+class DoubtQueueItem(Base):
+    __tablename__ = "rankup_doubt_queue"
+    __table_args__ = (
+        Index("ix_rankup_doubt_queue_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rankup_users.id", ondelete="CASCADE"), nullable=False
+    )
+    question_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rankup_questions.id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(32), default="pyq", nullable=False)
+    source_label: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="unresolved", nullable=False)
+    solve_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    submissions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=list)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    question: Mapped[Question] = relationship("Question", lazy="noload")
+
+
+_VALID_DOUBT_SOURCES = {"pyq", "mock_test", "friend_room"}
+_VALID_DOUBT_STATUSES = {"unresolved", "resolved"}
+
+
+def _normalize_doubt_source(raw: str | None) -> str:
+    val = (raw or "pyq").strip().lower()
+    return val if val in _VALID_DOUBT_SOURCES else "pyq"
+
+
+def _normalize_doubt_status(raw: str | None) -> str:
+    val = (raw or "unresolved").strip().lower()
+    return val if val in _VALID_DOUBT_STATUSES else "unresolved"
+
+
+def serialize_doubt_item(
+    row: DoubtQueueItem | dict[str, Any],
+    question_row: Question | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if isinstance(row, dict):
+        q_data = question_row or row.get("question")
+        raw_subs = row.get("submissions_json") or []
+        subs = list(raw_subs) if isinstance(raw_subs, list) else []
+        subs.reverse()
+        return {
+            "id": str(row.get("id") or ""),
+            "user_id": str(row.get("user_id") or ""),
+            "question_id": str(row.get("question_id") or ""),
+            "source": _normalize_doubt_source(row.get("source")),
+            "source_label": str(row.get("source_label") or ""),
+            "status": _normalize_doubt_status(row.get("status")),
+            "solve_count": int(row.get("solve_count") or 0),
+            "attempt_count": int(row.get("attempt_count") or 0),
+            "is_solved": int(row.get("solve_count") or 0) > 0,
+            "submissions": subs,
+            "note": str(row.get("note") or ""),
+            "created_at": str(row.get("created_at") or _utcnow_iso()),
+            "updated_at": str(row.get("updated_at") or _utcnow_iso()),
+            "resolved_at": str(row["resolved_at"]) if row.get("resolved_at") else None,
+            "question": serialize_question_row(q_data) if q_data else None,
+        }
+    raw_subs = row.submissions_json or []
+    subs = list(raw_subs) if isinstance(raw_subs, list) else []
+    subs.reverse()
+    return {
+        "id": row.id,
+        "user_id": row.user_id,
+        "question_id": row.question_id,
+        "source": _normalize_doubt_source(row.source),
+        "source_label": row.source_label or "",
+        "status": _normalize_doubt_status(row.status),
+        "solve_count": int(row.solve_count or 0),
+        "attempt_count": int(row.attempt_count or 0),
+        "is_solved": int(row.solve_count or 0) > 0,
+        "submissions": subs,
+        "note": row.note or "",
+        "created_at": row.created_at.isoformat() if row.created_at else _utcnow_iso(),
+        "updated_at": row.updated_at.isoformat() if row.updated_at else _utcnow_iso(),
+        "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+        "question": serialize_question_row(question_row) if question_row else None,
+    }
+
+
+def _build_doubt_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+    by_subject: dict[str, int] = {}
+    by_chapter: dict[str, int] = {}
+    by_topic: dict[str, int] = {}
+    by_source: dict[str, int] = {"pyq": 0, "mock_test": 0, "friend_room": 0}
+    by_status: dict[str, int] = {"unresolved": 0, "resolved": 0}
+    by_solved: dict[str, int] = {"solved": 0, "unsolved": 0}
+    chapters_by_subject: dict[str, dict[str, int]] = {}
+    topics_by_chapter: dict[str, dict[str, int]] = {}
+
+    for item in items:
+        src = item.get("source") or "pyq"
+        st = item.get("status") or "unresolved"
+        is_solved = int(item.get("solve_count") or 0) > 0
+        by_source[src] = by_source.get(src, 0) + 1
+        by_status[st] = by_status.get(st, 0) + 1
+        if is_solved:
+            by_solved["solved"] += 1
+        else:
+            by_solved["unsolved"] += 1
+
+        q = item.get("question")
+        if not isinstance(q, dict):
+            continue
+        subj = str(q.get("subject") or "Unknown")
+        chap = str(q.get("chapter") or "General")
+        topic = str(q.get("topic") or "General")
+
+        by_subject[subj] = by_subject.get(subj, 0) + 1
+        by_chapter[chap] = by_chapter.get(chap, 0) + 1
+        by_topic[topic] = by_topic.get(topic, 0) + 1
+
+        subj_chaps = chapters_by_subject.setdefault(subj, {})
+        subj_chaps[chap] = subj_chaps.get(chap, 0) + 1
+
+        chap_topics = topics_by_chapter.setdefault(chap, {})
+        chap_topics[topic] = chap_topics.get(topic, 0) + 1
+
+    return {
+        "total": len(items),
+        "by_subject": by_subject,
+        "by_chapter": by_chapter,
+        "by_topic": by_topic,
+        "by_source": by_source,
+        "by_status": by_status,
+        "by_solved": by_solved,
+        "chapters_by_subject": chapters_by_subject,
+        "topics_by_chapter": topics_by_chapter,
+    }
+
+
+def _filter_doubt_items(
+    items: list[dict[str, Any]],
+    *,
+    subject: str | None = None,
+    chapter: str | None = None,
+    topic: str | None = None,
+    source: str | None = None,
+    status: str | None = None,
+    solved: str | None = None,
+    search: str | None = None,
+) -> list[dict[str, Any]]:
+    search_lower = (search or "").strip().lower()
+    filtered: list[dict[str, Any]] = []
+    for item in items:
+        if source and item.get("source") != source:
+            continue
+        if status and item.get("status") != status:
+            continue
+        if solved == "solved" and int(item.get("solve_count") or 0) <= 0:
+            continue
+        if solved == "unsolved" and int(item.get("solve_count") or 0) > 0:
+            continue
+        q = item.get("question") or {}
+        if subject and str(q.get("subject") or "").lower() != subject.lower():
+            continue
+        if chapter and str(q.get("chapter") or "").lower() != chapter.lower():
+            continue
+        if topic and str(q.get("topic") or "").lower() != topic.lower():
+            continue
+        if search_lower:
+            haystack = " ".join(
+                [
+                    str(q.get("question_latex") or ""),
+                    str(q.get("chapter") or ""),
+                    str(q.get("topic") or ""),
+                    str(item.get("note") or ""),
+                    str(item.get("source_label") or ""),
+                ]
+            ).lower()
+            if search_lower not in haystack:
+                continue
+        filtered.append(item)
+    return filtered
+
+
 def serialize_saved_video_row(row: SavedVideo | dict[str, Any]) -> dict[str, Any]:
     if isinstance(row, dict):
         upd = row.get("updated_at")
@@ -1356,6 +1547,224 @@ class _SupabaseRestAdapter:
         rows = up.json() or [payload]
         return serialize_saved_video_row(rows[0])
 
+    def list_doubt_queue(
+        self,
+        user_id: str,
+        today_key: str,
+        *,
+        order: str = "fifo",
+        subject: str | None = None,
+        chapter: str | None = None,
+        topic: str | None = None,
+        source: str | None = None,
+        status: str | None = None,
+        solved: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        sort_dir = "created_at.asc" if order.lower() == "fifo" else "created_at.desc"
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": sort_dir,
+                "limit": "500",
+            },
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        doubt_rows = resp.json() or []
+        q_ids = [str(r["question_id"]) for r in doubt_rows if r.get("question_id")]
+        q_map: dict[str, dict[str, Any]] = {}
+        if q_ids:
+            q_resp = self.client.get(
+                f"{self.base_url}/rest/v1/rankup_questions",
+                params={"id": f"in.({','.join(q_ids)})", "select": "*"},
+            )
+            if q_resp.status_code == 200:
+                for q_row in q_resp.json() or []:
+                    q_map[str(q_row["id"])] = q_row
+
+        all_items = [
+            serialize_doubt_item(r, q_map.get(str(r.get("question_id"))))
+            for r in doubt_rows
+            if str(r.get("question_id")) in q_map
+        ]
+        summary = _build_doubt_summary(all_items)
+        filtered = _filter_doubt_items(
+            all_items,
+            subject=subject,
+            chapter=chapter,
+            topic=topic,
+            source=source,
+            status=status,
+            solved=solved,
+            search=search,
+        )
+        return {"items": filtered, "summary": summary, "total": len(filtered)}
+
+    def add_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str,
+        *,
+        source: str = "pyq",
+        source_label: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        q_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"eq.{question_id}", "select": "*", "limit": "1"},
+        )
+        q_resp.raise_for_status()
+        q_rows = q_resp.json() or []
+        if not q_rows:
+            raise ValueError(f"Question '{question_id}' not found")
+
+        existing_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "question_id": f"eq.{question_id}",
+                "select": "*",
+                "limit": "1",
+            },
+        )
+        if _is_missing_relation_rest(existing_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        existing_resp.raise_for_status()
+        existing_rows = existing_resp.json() or []
+        existing = existing_rows[0] if existing_rows else {}
+
+        now_iso = _utcnow_iso()
+        payload = {
+            "id": str(existing.get("id") or uuid.uuid4()),
+            "user_id": user_id,
+            "question_id": question_id,
+            "source": _normalize_doubt_source(source or existing.get("source")),
+            "source_label": (source_label or existing.get("source_label") or "")[:128],
+            "status": existing.get("status") or "unresolved",
+            "solve_count": int(existing.get("solve_count") or 0),
+            "attempt_count": int(existing.get("attempt_count") or 0),
+            "submissions_json": existing.get("submissions_json") or [],
+            "note": note if note else str(existing.get("note") or ""),
+            "created_at": existing.get("created_at") or now_iso,
+            "updated_at": now_iso,
+            "resolved_at": existing.get("resolved_at"),
+        }
+        up = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"on_conflict": "user_id,question_id"},
+            json=payload,
+            headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+        )
+        up.raise_for_status()
+        rows = up.json() or [payload]
+        return serialize_doubt_item(rows[0], q_rows[0])
+
+    def update_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+        increment_solve: bool = False,
+        selected_answer: str | None = None,
+        is_correct: bool | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        existing_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "question_id": f"eq.{question_id}",
+                "select": "*",
+                "limit": "1",
+            },
+        )
+        if _is_missing_relation_rest(existing_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        existing_resp.raise_for_status()
+        rows = existing_resp.json() or []
+        if not rows:
+            raise ValueError("Doubt item not found")
+
+        current = rows[0]
+        now_iso = _utcnow_iso()
+        next_solve_count = int(current.get("solve_count") or 0)
+        next_attempt_count = int(current.get("attempt_count") or 0)
+        subs = list(current.get("submissions_json") or [])
+
+        patch_data: dict[str, Any] = {"updated_at": now_iso}
+        if selected_answer is not None and is_correct is not None:
+            next_attempt_count += 1
+            if is_correct:
+                next_solve_count += 1
+            subs.append(
+                {
+                    "attempt_no": next_attempt_count,
+                    "selected_answer": selected_answer,
+                    "is_correct": bool(is_correct),
+                    "submitted_at": now_iso,
+                }
+            )
+            patch_data["attempt_count"] = next_attempt_count
+            patch_data["solve_count"] = next_solve_count
+            patch_data["submissions_json"] = subs
+        elif increment_solve:
+            next_solve_count += 1
+            patch_data["solve_count"] = next_solve_count
+
+        if status is not None:
+            norm_status = _normalize_doubt_status(status)
+            if norm_status == "resolved" and next_solve_count <= 0:
+                raise ValueError("Solve the question at least once before marking it resolved")
+            patch_data["status"] = norm_status
+            patch_data["resolved_at"] = now_iso if norm_status == "resolved" else None
+        if note is not None:
+            patch_data["note"] = note
+
+        upd = self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "question_id": f"eq.{question_id}"},
+            json=patch_data,
+            headers={"Prefer": "return=representation"},
+        )
+        upd.raise_for_status()
+        updated = (upd.json() or [rows[0]])[0]
+
+        q_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"eq.{question_id}", "select": "*", "limit": "1"},
+        )
+        q_row = (q_resp.json() or [None])[0] if q_resp.status_code == 200 else None
+        return serialize_doubt_item(updated, q_row)
+
+    def delete_doubt_item(self, user_id: str, question_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.delete(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "question_id": f"eq.{question_id}"},
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        return {"deleted": True, "question_id": question_id}
+
     def track_video_progress(
         self,
         user_id: str,
@@ -1455,6 +1864,224 @@ class _SupabaseRestAdapter:
         up.raise_for_status()
         rows = up.json() or [payload]
         return serialize_saved_video_row(rows[0])
+
+    def list_doubt_queue(
+        self,
+        user_id: str,
+        today_key: str,
+        *,
+        order: str = "fifo",
+        subject: str | None = None,
+        chapter: str | None = None,
+        topic: str | None = None,
+        source: str | None = None,
+        status: str | None = None,
+        solved: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        sort_dir = "created_at.asc" if order.lower() == "fifo" else "created_at.desc"
+        resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": sort_dir,
+                "limit": "500",
+            },
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        doubt_rows = resp.json() or []
+        q_ids = [str(r["question_id"]) for r in doubt_rows if r.get("question_id")]
+        q_map: dict[str, dict[str, Any]] = {}
+        if q_ids:
+            q_resp = self.client.get(
+                f"{self.base_url}/rest/v1/rankup_questions",
+                params={"id": f"in.({','.join(q_ids)})", "select": "*"},
+            )
+            if q_resp.status_code == 200:
+                for q_row in q_resp.json() or []:
+                    q_map[str(q_row["id"])] = q_row
+
+        all_items = [
+            serialize_doubt_item(r, q_map.get(str(r.get("question_id"))))
+            for r in doubt_rows
+            if str(r.get("question_id")) in q_map
+        ]
+        summary = _build_doubt_summary(all_items)
+        filtered = _filter_doubt_items(
+            all_items,
+            subject=subject,
+            chapter=chapter,
+            topic=topic,
+            source=source,
+            status=status,
+            solved=solved,
+            search=search,
+        )
+        return {"items": filtered, "summary": summary, "total": len(filtered)}
+
+    def add_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str,
+        *,
+        source: str = "pyq",
+        source_label: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        q_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"eq.{question_id}", "select": "*", "limit": "1"},
+        )
+        q_resp.raise_for_status()
+        q_rows = q_resp.json() or []
+        if not q_rows:
+            raise ValueError(f"Question '{question_id}' not found")
+
+        existing_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "question_id": f"eq.{question_id}",
+                "select": "*",
+                "limit": "1",
+            },
+        )
+        if _is_missing_relation_rest(existing_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        existing_resp.raise_for_status()
+        existing_rows = existing_resp.json() or []
+        existing = existing_rows[0] if existing_rows else {}
+
+        now_iso = _utcnow_iso()
+        payload = {
+            "id": str(existing.get("id") or uuid.uuid4()),
+            "user_id": user_id,
+            "question_id": question_id,
+            "source": _normalize_doubt_source(source or existing.get("source")),
+            "source_label": (source_label or existing.get("source_label") or "")[:128],
+            "status": existing.get("status") or "unresolved",
+            "solve_count": int(existing.get("solve_count") or 0),
+            "attempt_count": int(existing.get("attempt_count") or 0),
+            "submissions_json": existing.get("submissions_json") or [],
+            "note": note if note else str(existing.get("note") or ""),
+            "created_at": existing.get("created_at") or now_iso,
+            "updated_at": now_iso,
+            "resolved_at": existing.get("resolved_at"),
+        }
+        up = self.client.post(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"on_conflict": "user_id,question_id"},
+            json=payload,
+            headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+        )
+        up.raise_for_status()
+        rows = up.json() or [payload]
+        return serialize_doubt_item(rows[0], q_rows[0])
+
+    def update_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+        increment_solve: bool = False,
+        selected_answer: str | None = None,
+        is_correct: bool | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        existing_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={
+                "user_id": f"eq.{user_id}",
+                "question_id": f"eq.{question_id}",
+                "select": "*",
+                "limit": "1",
+            },
+        )
+        if _is_missing_relation_rest(existing_resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        existing_resp.raise_for_status()
+        rows = existing_resp.json() or []
+        if not rows:
+            raise ValueError("Doubt item not found")
+
+        current = rows[0]
+        now_iso = _utcnow_iso()
+        next_solve_count = int(current.get("solve_count") or 0)
+        next_attempt_count = int(current.get("attempt_count") or 0)
+        subs = list(current.get("submissions_json") or [])
+
+        patch_data: dict[str, Any] = {"updated_at": now_iso}
+        if selected_answer is not None and is_correct is not None:
+            next_attempt_count += 1
+            if is_correct:
+                next_solve_count += 1
+            subs.append(
+                {
+                    "attempt_no": next_attempt_count,
+                    "selected_answer": selected_answer,
+                    "is_correct": bool(is_correct),
+                    "submitted_at": now_iso,
+                }
+            )
+            patch_data["attempt_count"] = next_attempt_count
+            patch_data["solve_count"] = next_solve_count
+            patch_data["submissions_json"] = subs
+        elif increment_solve:
+            next_solve_count += 1
+            patch_data["solve_count"] = next_solve_count
+
+        if status is not None:
+            norm_status = _normalize_doubt_status(status)
+            if norm_status == "resolved" and next_solve_count <= 0:
+                raise ValueError("Solve the question at least once before marking it resolved")
+            patch_data["status"] = norm_status
+            patch_data["resolved_at"] = now_iso if norm_status == "resolved" else None
+        if note is not None:
+            patch_data["note"] = note
+
+        upd = self.client.patch(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "question_id": f"eq.{question_id}"},
+            json=patch_data,
+            headers={"Prefer": "return=representation"},
+        )
+        upd.raise_for_status()
+        updated = (upd.json() or [rows[0]])[0]
+
+        q_resp = self.client.get(
+            f"{self.base_url}/rest/v1/rankup_questions",
+            params={"id": f"eq.{question_id}", "select": "*", "limit": "1"},
+        )
+        q_row = (q_resp.json() or [None])[0] if q_resp.status_code == 200 else None
+        return serialize_doubt_item(updated, q_row)
+
+    def delete_doubt_item(self, user_id: str, question_id: str, today_key: str) -> dict[str, Any]:
+        self._ensure_progress_user(user_id, today_key)
+        resp = self.client.delete(
+            f"{self.base_url}/rest/v1/rankup_doubt_queue",
+            params={"user_id": f"eq.{user_id}", "question_id": f"eq.{question_id}"},
+        )
+        if _is_missing_relation_rest(resp):
+            raise ProgressSchemaNotReadyError(
+                "rankup_doubt_queue table is missing in Supabase. Run Backend/schema.sql."
+            )
+        resp.raise_for_status()
+        return {"deleted": True, "question_id": question_id}
 
 
 class DatabaseManager:
@@ -2677,6 +3304,227 @@ class DatabaseManager:
         )
         self._cache_delete(f"rankup:videos:saved:{user_id}")
         return tracked_row
+
+    def list_doubt_queue(
+        self,
+        user_id: str,
+        today_key: str | None = None,
+        *,
+        order: str = "fifo",
+        subject: str | None = None,
+        chapter: str | None = None,
+        topic: str | None = None,
+        source: str | None = None,
+        status: str | None = None,
+        solved: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+        norm_order = "fifo" if (order or "fifo").lower() == "fifo" else "lifo"
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                order_col = (
+                    DoubtQueueItem.created_at.asc()
+                    if norm_order == "fifo"
+                    else DoubtQueueItem.created_at.desc()
+                )
+                rows = session.execute(
+                    select(DoubtQueueItem, Question)
+                    .join(Question, DoubtQueueItem.question_id == Question.id)
+                    .where(DoubtQueueItem.user_id == user.id)
+                    .order_by(order_col)
+                ).all()
+                all_items = [serialize_doubt_item(d_row, q_row) for d_row, q_row in rows]
+                summary = _build_doubt_summary(all_items)
+                filtered = _filter_doubt_items(
+                    all_items,
+                    subject=subject,
+                    chapter=chapter,
+                    topic=topic,
+                    source=source,
+                    status=status,
+                    solved=solved,
+                    search=search,
+                )
+                return {"items": filtered, "summary": summary, "total": len(filtered)}
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.list_doubt_queue(
+                user_id,
+                safe_today,
+                order=norm_order,
+                subject=subject,
+                chapter=chapter,
+                topic=topic,
+                source=source,
+                status=status,
+                solved=solved,
+                search=search,
+            ),
+        )
+
+    def add_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str | None = None,
+        *,
+        source: str = "pyq",
+        source_label: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                q_row = session.get(Question, question_id)
+                if q_row is None:
+                    raise ValueError(f"Question '{question_id}' not found")
+
+                existing = session.scalar(
+                    select(DoubtQueueItem).where(
+                        DoubtQueueItem.user_id == user.id,
+                        DoubtQueueItem.question_id == question_id,
+                    )
+                )
+                now_dt = _utcnow()
+                if existing:
+                    if source:
+                        existing.source = _normalize_doubt_source(source)
+                    if source_label:
+                        existing.source_label = source_label[:128]
+                    if note:
+                        existing.note = note
+                    existing.updated_at = now_dt
+                    row = existing
+                else:
+                    row = DoubtQueueItem(
+                        user_id=user.id,
+                        question_id=question_id,
+                        source=_normalize_doubt_source(source),
+                        source_label=(source_label or "")[:128],
+                        status="unresolved",
+                        solve_count=0,
+                        attempt_count=0,
+                        submissions_json=[],
+                        note=note or "",
+                        created_at=now_dt,
+                        updated_at=now_dt,
+                    )
+                    session.add(row)
+                session.commit()
+                return serialize_doubt_item(row, q_row)
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.add_doubt_item(
+                user_id,
+                question_id,
+                safe_today,
+                source=source,
+                source_label=source_label,
+                note=note,
+            ),
+        )
+
+    def update_doubt_item(
+        self,
+        user_id: str,
+        question_id: str,
+        today_key: str | None = None,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+        increment_solve: bool = False,
+        selected_answer: str | None = None,
+        is_correct: bool | None = None,
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                row = session.scalar(
+                    select(DoubtQueueItem).where(
+                        DoubtQueueItem.user_id == user.id,
+                        DoubtQueueItem.question_id == question_id,
+                    )
+                )
+                if row is None:
+                    raise ValueError("Doubt item not found")
+                now_dt = _utcnow()
+                if selected_answer is not None and is_correct is not None:
+                    next_attempt = int(row.attempt_count or 0) + 1
+                    row.attempt_count = next_attempt
+                    if is_correct:
+                        row.solve_count = int(row.solve_count or 0) + 1
+                    subs = list(row.submissions_json or [])
+                    subs.append(
+                        {
+                            "attempt_no": next_attempt,
+                            "selected_answer": selected_answer,
+                            "is_correct": bool(is_correct),
+                            "submitted_at": now_dt.isoformat(),
+                        }
+                    )
+                    row.submissions_json = subs
+                elif increment_solve:
+                    row.solve_count = int(row.solve_count or 0) + 1
+
+                if status is not None:
+                    norm_status = _normalize_doubt_status(status)
+                    if norm_status == "resolved" and int(row.solve_count or 0) <= 0:
+                        raise ValueError("Solve the question at least once before marking it resolved")
+                    row.status = norm_status
+                    row.resolved_at = now_dt if norm_status == "resolved" else None
+                if note is not None:
+                    row.note = note
+                row.updated_at = now_dt
+                q_row = session.get(Question, question_id)
+                session.commit()
+                return serialize_doubt_item(row, q_row)
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.update_doubt_item(
+                user_id,
+                question_id,
+                safe_today,
+                status=status,
+                note=note,
+                increment_solve=increment_solve,
+                selected_answer=selected_answer,
+                is_correct=is_correct,
+            ),
+        )
+
+    def delete_doubt_item(
+        self, user_id: str, question_id: str, today_key: str | None = None
+    ) -> dict[str, Any]:
+        safe_today = _normalize_date_key(today_key)
+
+        def _pg() -> dict[str, Any]:
+            with self._session_scope() as session:
+                user = self._ensure_pg_progress_user(session, user_id, safe_today)
+                row = session.scalar(
+                    select(DoubtQueueItem).where(
+                        DoubtQueueItem.user_id == user.id,
+                        DoubtQueueItem.question_id == question_id,
+                    )
+                )
+                if row is not None:
+                    session.delete(row)
+                    session.commit()
+                return {"deleted": True, "question_id": question_id}
+
+        return self._run_db_op(
+            _pg,
+            lambda rest: rest.delete_doubt_item(user_id, question_id, safe_today),
+        )
 
 
 db = DatabaseManager()

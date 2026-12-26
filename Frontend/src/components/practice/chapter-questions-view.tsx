@@ -13,6 +13,7 @@ import {
   ClipboardList,
   Clock,
   Flame,
+  HelpCircle,
   History,
   ListOrdered,
   RotateCcw,
@@ -37,6 +38,12 @@ import {
   recordQuestionAttempt,
   toggleQuestionBookmark,
 } from "@/lib/question-progress";
+import {
+  addQuestionToDoubtQueue,
+  fetchDoubtQueue,
+  removeDoubtQueueItem,
+  subscribeDoubtQueue,
+} from "@/lib/doubt-queue";
 import { preloadReactionAudio } from "@/lib/student-profile";
 import { cn } from "@/lib/utils";
 import type {
@@ -99,6 +106,8 @@ export function ChapterQuestionsView({
   const [timedMode, setTimedMode] = useState(false);
   const [timedScore, setTimedScore] = useState({ attempted: 0, correct: 0 });
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [doubtQuestionIds, setDoubtQuestionIds] = useState<Record<string, boolean>>({});
+  const [doubtBusyId, setDoubtBusyId] = useState<string | null>(null);
   const [streakCelebration, setStreakCelebration] = useState<{
     streakDays: number;
     solvedToday: number;
@@ -129,6 +138,59 @@ export function ChapterQuestionsView({
     subscribeProgressStore,
     getConsecutiveCorrectMemorySnapshot,
     getServerConsecutiveCorrectSnapshot
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadDoubtIds = () => {
+      fetchDoubtQueue()
+        .then((res) => {
+          if (cancelled) return;
+          const map: Record<string, boolean> = {};
+          for (const item of res.items) {
+            map[item.question_id] = true;
+          }
+          setDoubtQuestionIds(map);
+        })
+        .catch(() => {});
+    };
+    loadDoubtIds();
+    const unsubscribe = subscribeDoubtQueue(loadDoubtIds);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleToggleDoubtQueue = useCallback(
+    async (question: PracticeQuestion) => {
+      if (doubtBusyId === question.id) return;
+      const currentlyQueued = Boolean(doubtQuestionIds[question.id]);
+      setDoubtBusyId(question.id);
+      setDoubtQuestionIds((prev) => ({
+        ...prev,
+        [question.id]: !currentlyQueued,
+      }));
+      try {
+        if (currentlyQueued) {
+          await removeDoubtQueueItem(question.id);
+        } else {
+          await addQuestionToDoubtQueue({
+            questionId: question.id,
+            source: "pyq",
+            sourceLabel: `${examLabel} ${question.year}`,
+          });
+        }
+      } catch {
+        setDoubtQuestionIds((prev) => ({
+          ...prev,
+          [question.id]: currentlyQueued,
+        }));
+      } finally {
+        setDoubtBusyId((curr) => (curr === question.id ? null : curr));
+      }
+    },
+    [doubtBusyId, doubtQuestionIds, examLabel]
   );
 
   const launchComboMilestone = useCallback((kind: ComboMilestoneKind) => {
@@ -464,6 +526,7 @@ export function ChapterQuestionsView({
     const isAttemptWrong = isChecked && !isAttemptCorrect;
 
     const isBookmarked = Boolean(progress.bookmarks[activeQuestion.id]);
+    const isInDoubtQueue = Boolean(doubtQuestionIds[activeQuestion.id]);
     const optionEntries = activeQuestion.options_json
       ? Object.entries(activeQuestion.options_json)
       : [];
@@ -602,6 +665,24 @@ export function ChapterQuestionsView({
                 ) : (
                   <Share2 className="size-3.5" />
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleDoubtQueue(activeQuestion)}
+                disabled={doubtBusyId === activeQuestion.id}
+                aria-label={isInDoubtQueue ? "Remove from Doubt Queue" : "Add to Doubt Queue"}
+                title={isInDoubtQueue ? "In Doubt Queue (click to remove)" : "Add to Doubt Queue"}
+                data-testid="solver-doubt-queue-btn"
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-colors",
+                  isInDoubtQueue
+                    ? "border-[#a855f7]/60 bg-[#2a1b3d] text-[#d8b4fe]"
+                    : "border-[#2d323c] bg-[#181b21] text-zinc-200 hover:border-[#434a59]"
+                )}
+              >
+                <HelpCircle className="size-3.5" />
+                <span>{isInDoubtQueue ? "In Doubt Queue" : "Doubt Queue"}</span>
               </button>
 
               <button
@@ -1317,6 +1398,7 @@ export function ChapterQuestionsView({
                   {filteredQuestions.map((q, idx) => {
                     const attempt = progress.attempts[q.id];
                     const isBookmarked = Boolean(progress.bookmarks[q.id]);
+                    const isInDoubtQueue = Boolean(doubtQuestionIds[q.id]);
                     const serial = String(idx + 1).padStart(2, "0");
 
                     return (
@@ -1350,17 +1432,34 @@ export function ChapterQuestionsView({
                           </p>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => toggleQuestionBookmark(q.id)}
-                          aria-label="Bookmark question"
-                          className={cn(
-                            "shrink-0 p-1 text-zinc-500 transition-colors hover:text-zinc-200",
-                            isBookmarked && "text-[#facc15]"
-                          )}
-                        >
-                          <Bookmark className={cn("size-4", isBookmarked && "fill-current")} />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDoubtQueue(q)}
+                            disabled={doubtBusyId === q.id}
+                            aria-label={isInDoubtQueue ? "Remove from Doubt Queue" : "Add to Doubt Queue"}
+                            title={isInDoubtQueue ? "In Doubt Queue" : "Add to Doubt Queue"}
+                            className={cn(
+                              "p-1 transition-colors",
+                              isInDoubtQueue
+                                ? "text-[#c084fc] hover:text-[#d8b4fe]"
+                                : "text-zinc-500 hover:text-zinc-200"
+                            )}
+                          >
+                            <HelpCircle className="size-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleQuestionBookmark(q.id)}
+                            aria-label="Bookmark question"
+                            className={cn(
+                              "p-1 text-zinc-500 transition-colors hover:text-zinc-200",
+                              isBookmarked && "text-[#facc15]"
+                            )}
+                          >
+                            <Bookmark className={cn("size-4", isBookmarked && "fill-current")} />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

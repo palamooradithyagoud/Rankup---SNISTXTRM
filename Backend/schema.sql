@@ -119,9 +119,34 @@ CREATE TABLE IF NOT EXISTS rankup_saved_videos (
 CREATE INDEX IF NOT EXISTS ix_rankup_saved_videos_user_updated
   ON rankup_saved_videos (user_id, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS rankup_doubt_queue (
+  id VARCHAR(36) PRIMARY KEY,
+  user_id VARCHAR(36) NOT NULL REFERENCES rankup_users(id) ON DELETE CASCADE,
+  question_id VARCHAR(36) NOT NULL REFERENCES rankup_questions(id) ON DELETE CASCADE,
+  source VARCHAR(32) NOT NULL DEFAULT 'pyq',
+  source_label VARCHAR(128) NOT NULL DEFAULT '',
+  status VARCHAR(24) NOT NULL DEFAULT 'unresolved',
+  solve_count INTEGER NOT NULL DEFAULT 0,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  submissions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ,
+  UNIQUE (user_id, question_id)
+);
+
+ALTER TABLE rankup_doubt_queue ADD COLUMN IF NOT EXISTS solve_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE rankup_doubt_queue ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE rankup_doubt_queue ADD COLUMN IF NOT EXISTS submissions_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE INDEX IF NOT EXISTS ix_rankup_doubt_queue_user_created
+  ON rankup_doubt_queue (user_id, created_at ASC);
+
 ALTER TABLE rankup_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_otp_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_user_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_test_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rankup_saved_videos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rankup_doubt_queue ENABLE ROW LEVEL SECURITY;

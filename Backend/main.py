@@ -188,6 +188,23 @@ class TrackVideoRequest(BaseModel):
     today_key: str | None = Field(default=None, max_length=16)
 
 
+class AddDoubtRequest(BaseModel):
+    question_id: str = Field(..., min_length=1, max_length=36)
+    source: str = Field(default="pyq", pattern="^(pyq|mock_test|friend_room)$")
+    source_label: str = Field(default="", max_length=128)
+    note: str = Field(default="", max_length=2000)
+    today_key: str | None = Field(default=None, max_length=16)
+
+
+class UpdateDoubtRequest(BaseModel):
+    status: str | None = Field(default=None, pattern="^(unresolved|resolved)$")
+    note: str | None = Field(default=None, max_length=2000)
+    increment_solve: bool = False
+    selected_answer: str | None = Field(default=None, max_length=64)
+    is_correct: bool | None = None
+    today_key: str | None = Field(default=None, max_length=16)
+
+
 def _resolve_progress_user_id(
     request: Request,
     authorization: str | None,
@@ -745,6 +762,109 @@ async def post_save_study_video(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.get("/api/doubts")
+async def get_doubt_queue(
+    request: Request,
+    order: str = Query(default="fifo", pattern="^(fifo|lifo)$"),
+    subject: str | None = Query(default=None, max_length=32),
+    chapter: str | None = Query(default=None, max_length=128),
+    topic: str | None = Query(default=None, max_length=128),
+    source: str | None = Query(default=None, max_length=32),
+    status: str | None = Query(default=None, max_length=24),
+    solved: str | None = Query(default=None, pattern="^(solved|unsolved)$"),
+    q: str | None = Query(default=None, max_length=120),
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(
+            db.list_doubt_queue,
+            user_id,
+            today_key,
+            order=order,
+            subject=subject,
+            chapter=chapter,
+            topic=topic,
+            source=source,
+            status=status,
+            solved=solved,
+            search=q,
+        )
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/doubts")
+async def post_doubt_item(
+    payload: AddDoubtRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        item = await asyncio.to_thread(
+            db.add_doubt_item,
+            user_id,
+            payload.question_id,
+            payload.today_key,
+            source=payload.source,
+            source_label=payload.source_label,
+            note=payload.note,
+        )
+        return {"item": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.patch("/api/doubts/{question_id}")
+async def patch_doubt_item(
+    question_id: str,
+    payload: UpdateDoubtRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        item = await asyncio.to_thread(
+            db.update_doubt_item,
+            user_id,
+            question_id,
+            payload.today_key,
+            status=payload.status,
+            note=payload.note,
+            increment_solve=payload.increment_solve,
+            selected_answer=payload.selected_answer,
+            is_correct=payload.is_correct,
+        )
+        return {"item": item}
+    except ValueError as exc:
+        code = 400 if "Solve the question" in str(exc) else 404
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.delete("/api/doubts/{question_id}")
+async def delete_doubt_item(
+    question_id: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(db.delete_doubt_item, user_id, question_id, today_key)
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/videos/track")
 async def post_track_study_video(
     payload: TrackVideoRequest,
@@ -773,5 +893,108 @@ async def post_track_study_video(
             payload.today_key,
         )
         return {"item": item}
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/doubts")
+async def get_doubt_queue(
+    request: Request,
+    order: str = Query(default="fifo", pattern="^(fifo|lifo)$"),
+    subject: str | None = Query(default=None, max_length=32),
+    chapter: str | None = Query(default=None, max_length=128),
+    topic: str | None = Query(default=None, max_length=128),
+    source: str | None = Query(default=None, max_length=32),
+    status: str | None = Query(default=None, max_length=24),
+    solved: str | None = Query(default=None, pattern="^(solved|unsolved)$"),
+    q: str | None = Query(default=None, max_length=120),
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(
+            db.list_doubt_queue,
+            user_id,
+            today_key,
+            order=order,
+            subject=subject,
+            chapter=chapter,
+            topic=topic,
+            source=source,
+            status=status,
+            solved=solved,
+            search=q,
+        )
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/doubts")
+async def post_doubt_item(
+    payload: AddDoubtRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        item = await asyncio.to_thread(
+            db.add_doubt_item,
+            user_id,
+            payload.question_id,
+            payload.today_key,
+            source=payload.source,
+            source_label=payload.source_label,
+            note=payload.note,
+        )
+        return {"item": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.patch("/api/doubts/{question_id}")
+async def patch_doubt_item(
+    question_id: str,
+    payload: UpdateDoubtRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        item = await asyncio.to_thread(
+            db.update_doubt_item,
+            user_id,
+            question_id,
+            payload.today_key,
+            status=payload.status,
+            note=payload.note,
+            increment_solve=payload.increment_solve,
+            selected_answer=payload.selected_answer,
+            is_correct=payload.is_correct,
+        )
+        return {"item": item}
+    except ValueError as exc:
+        code = 400 if "Solve the question" in str(exc) else 404
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    except ProgressSchemaNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.delete("/api/doubts/{question_id}")
+async def delete_doubt_item(
+    question_id: str,
+    request: Request,
+    today_key: str | None = Query(default=None, max_length=16),
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    user_id = _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    try:
+        return await asyncio.to_thread(db.delete_doubt_item, user_id, question_id, today_key)
     except ProgressSchemaNotReadyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
