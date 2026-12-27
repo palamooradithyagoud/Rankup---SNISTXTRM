@@ -24,6 +24,7 @@ import httpx
 import jwt
 from pydantic import BaseModel, Field
 
+from ai_hint_service import generate_question_hints
 from cache import redis_cache
 from db import ProgressSchemaNotReadyError, db
 import email_service
@@ -260,6 +261,10 @@ class InviteMockRoomRequest(BaseModel):
 class ProgressMockRoomRequest(BaseModel):
     answered_count: int = Field(default=0, ge=0, le=200)
     today_key: str | None = Field(default=None, max_length=16)
+
+
+class QuestionHintRequest(BaseModel):
+    question_id: str = Field(..., min_length=1, max_length=36)
 
 
 def _resolve_progress_user_id(
@@ -1077,6 +1082,20 @@ async def get_mock_room_state(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)
+
+
 @app.post("/api/mock-rooms/{room_code}/join")
 async def post_join_mock_room(
     room_code: str,
@@ -1098,6 +1117,20 @@ async def post_join_mock_room(
         return {"room": room, "viewer_user_id": user_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)
 
 
 @app.post("/api/mock-rooms/{room_code}/invite")
@@ -1185,6 +1218,20 @@ async def post_submit_mock_room(
         return {"room": room, "viewer_user_id": user_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)
 
 
 @app.post("/api/videos/track")
@@ -1477,6 +1524,20 @@ async def get_mock_room_state(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)
+
+
 @app.post("/api/mock-rooms/{room_code}/join")
 async def post_join_mock_room(
     room_code: str,
@@ -1498,6 +1559,20 @@ async def post_join_mock_room(
         return {"room": room, "viewer_user_id": user_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)
 
 
 @app.post("/api/mock-rooms/{room_code}/invite")
@@ -1585,3 +1660,17 @@ async def post_submit_mock_room(
         return {"room": room, "viewer_user_id": user_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/questions/hint")
+async def post_question_hint(
+    payload: QuestionHintRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rankup_guest_id: str | None = Header(default=None, alias="X-RankUp-Guest-Id"),
+) -> dict[str, Any]:
+    _resolve_progress_user_id(request, authorization, x_rankup_guest_id)
+    question = await asyncio.to_thread(db.get_question_by_id, payload.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return await generate_question_hints(question)

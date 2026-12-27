@@ -24,6 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AiHintPanel } from "@/components/practice/ai-hint-panel";
 import {
   fetchDoubtQueue,
   removeDoubtQueueItem,
@@ -1055,6 +1056,8 @@ export function NotebooksView({
                 <p className="mt-4 whitespace-pre-wrap text-sm leading-relaxed text-zinc-100">
                   {formatQuestionStem(selectedItem.question.question_latex)}
                 </p>
+
+                <AiHintPanel questionId={selectedItem.question.id} />
 
                 {/* Options or Numerical Input */}
                 {selectedItem.question.options_json ? (

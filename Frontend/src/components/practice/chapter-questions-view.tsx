@@ -23,6 +23,7 @@ import {
   Video,
   X,
 } from "lucide-react";
+import { AiHintPanel } from "@/components/practice/ai-hint-panel";
 import { SyncedReactionImage } from "@/components/practice/synced-reaction-image";
 import { getLocalDateKey } from "@/lib/daily-goal";
 import {
@@ -758,6 +759,7 @@ export function ChapterQuestionsView({
               <p className="font-serif text-[17px] leading-[1.65] whitespace-pre-line text-zinc-100">
                 {formatQuestionStem(activeQuestion.question_latex)}
               </p>
+              <AiHintPanel questionId={activeQuestion.id} />
             </div>
           </div>
 

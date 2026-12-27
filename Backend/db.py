@@ -2171,6 +2171,10 @@ class _SupabaseRestAdapter:
                 doubt_ids.add(str(r["question_id"]))
         return attempted_ids, wrong_ids, doubt_ids
 
+    def get_question_by_id(self, question_id: str) -> dict[str, Any] | None:
+        rows = self._rest_load_questions_by_ids([question_id])
+        return rows[0] if rows else None
+
     def create_mock_test(
         self, user_id: str, config: dict[str, Any], title: str, today_key: str
     ) -> dict[str, Any]:
@@ -2935,6 +2939,10 @@ class _SupabaseRestAdapter:
             for r in dq_resp.json() or []:
                 doubt_ids.add(str(r["question_id"]))
         return attempted_ids, wrong_ids, doubt_ids
+
+    def get_question_by_id(self, question_id: str) -> dict[str, Any] | None:
+        rows = self._rest_load_questions_by_ids([question_id])
+        return rows[0] if rows else None
 
     def create_mock_test(
         self, user_id: str, config: dict[str, Any], title: str, today_key: str
@@ -4805,6 +4813,10 @@ class DatabaseManager:
         doubt_ids = {r.question_id for r in dq_rows}
         return attempted_ids, wrong_ids, doubt_ids
 
+    def get_question_by_id(self, question_id: str) -> dict[str, Any] | None:
+        rows = self._rest_load_questions_by_ids([question_id])
+        return rows[0] if rows else None
+
     def create_mock_test(
         self, user_id: str, config: dict[str, Any], title: str = "Custom Mock Test", today_key: str | None = None
     ) -> dict[str, Any]:
@@ -5211,6 +5223,14 @@ class DatabaseManager:
             _pg,
             lambda rest: rest.submit_mock_room(code, user_id, answers, time_taken_seconds, safe_today),
         )
+
+    def get_question_by_id(self, question_id: str) -> dict[str, Any] | None:
+        def _pg() -> dict[str, Any] | None:
+            with self._session_scope() as session:
+                row = session.get(Question, question_id)
+                return serialize_question_row(row) if row is not None else None
+
+        return self._run_db_op(_pg, lambda rest: rest.get_question_by_id(question_id))
 
 
 db = DatabaseManager()
